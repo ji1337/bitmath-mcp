@@ -1,0 +1,94 @@
+import { formatInteger, gcd, NumericError, parseInteger, requireResultSize } from "./Numeric.js";
+const DECIMAL = /^([+-]?)(\d+)(?:\.(\d+))?$/;
+function fraction(numerator, denominator) {
+    if (denominator === 0n)
+        throw new NumericError("DIVIDE_BY_ZERO", "Denominator must not be zero");
+    if (denominator < 0n) {
+        numerator = -numerator;
+        denominator = -denominator;
+    }
+    const divisor = gcd(numerator, denominator);
+    return { numerator: requireResultSize(numerator / divisor), denominator: requireResultSize(denominator / divisor) };
+}
+export function parseRational(input) {
+    if (input.length > 4096)
+        throw new NumericError("DECIMAL_TOO_LARGE", "Scalar input exceeds 4096 characters");
+    const pieces = input.split("/");
+    if (pieces.length === 2)
+        return fraction(parseInteger(pieces[0]), parseInteger(pieces[1]));
+    if (pieces.length !== 1)
+        throw new NumericError("INVALID_RATIONAL", "Expected integer, decimal, or numerator/denominator");
+    const match = input.trim().match(DECIMAL);
+    if (!match)
+        return fraction(parseInteger(input), 1n);
+    const scale = match[3]?.length ?? 0;
+    if (scale > 1024)
+        throw new NumericError("DECIMAL_TOO_LARGE", "Decimal scale exceeds 1024 places");
+    const coefficient = BigInt(match[2] + (match[3] ?? "")) * (match[1] === "-" ? -1n : 1n);
+    return fraction(coefficient, 10n ** BigInt(scale));
+}
+function rationalResult(value) {
+    return { kind: "rational", exact: true, numerator: formatInteger(value.numerator), denominator: formatInteger(value.denominator), text: `${value.numerator}/${value.denominator}` };
+}
+export function rationalCalculate(operation, leftText, rightText) {
+    const a = parseRational(leftText), b = parseRational(rightText);
+    if (operation === "compare") {
+        const left = a.numerator * b.denominator, right = b.numerator * a.denominator;
+        return { kind: "rational", operation, exact: true, comparison: left < right ? -1 : left > right ? 1 : 0 };
+    }
+    const value = operation === "add" ? fraction(a.numerator * b.denominator + b.numerator * a.denominator, a.denominator * b.denominator)
+        : operation === "subtract" ? fraction(a.numerator * b.denominator - b.numerator * a.denominator, a.denominator * b.denominator)
+            : operation === "multiply" ? fraction(a.numerator * b.numerator, a.denominator * b.denominator)
+                : fraction(a.numerator * b.denominator, a.denominator * b.numerator);
+    return { operation, ...rationalResult(value) };
+}
+function terminatingPlaces(denominator) {
+    let rest = denominator, twos = 0, fives = 0;
+    while (rest % 2n === 0n) {
+        rest /= 2n;
+        twos++;
+    }
+    while (rest % 5n === 0n) {
+        rest /= 5n;
+        fives++;
+    }
+    return rest === 1n ? Math.max(twos, fives) : undefined;
+}
+function roundedQuotient(numerator, denominator, mode) {
+    const negative = numerator < 0n;
+    const magnitude = negative ? -numerator : numerator;
+    let quotient = magnitude / denominator;
+    const remainder = magnitude % denominator;
+    const increment = mode === "ceiling" ? !negative && remainder !== 0n
+        : mode === "floor" ? negative && remainder !== 0n
+            : mode === "half_up" ? remainder * 2n >= denominator
+                : mode === "half_even" ? remainder * 2n > denominator || (remainder * 2n === denominator && quotient % 2n !== 0n)
+                    : false;
+    if (increment)
+        quotient++;
+    return { coefficient: negative ? -quotient : quotient, rounded: remainder !== 0n };
+}
+export function rationalToDecimal(valueText, precision, rounding = "half_even") {
+    const value = parseRational(valueText);
+    const exactPlaces = terminatingPlaces(value.denominator);
+    if (precision === undefined && exactPlaces === undefined)
+        throw new NumericError("NON_TERMINATING_DECIMAL", "Repeating decimal requires explicit precision and rounding");
+    const places = precision ?? exactPlaces;
+    if (!Number.isInteger(places) || places < 0 || places > 1024)
+        throw new NumericError("INVALID_PRECISION", "Decimal places must be from 0 to 1024");
+    const scale = 10n ** BigInt(places);
+    const { coefficient, rounded } = roundedQuotient(value.numerator * scale, value.denominator, rounding);
+    requireResultSize(coefficient);
+    const negative = coefficient < 0n ? "-" : "";
+    const digits = (coefficient < 0n ? -coefficient : coefficient).toString().padStart(places + 1, "0");
+    const text = places === 0 ? `${negative}${digits}` : `${negative}${digits.slice(0, -places)}.${digits.slice(-places)}`;
+    return { kind: "decimal", exact: !rounded, value: text, precision: places, rounding, rounded, ...(rounded ? { warnings: ["Rounded rational to requested decimal places"] } : {}) };
+}
+export function decimalCalculate(operation, leftText, rightText, precision, rounding = "half_even") {
+    if (!DECIMAL.test(leftText.trim()) || !DECIMAL.test(rightText.trim()))
+        throw new NumericError("INVALID_DECIMAL", "Decimal operands must use base-10 notation");
+    const result = rationalCalculate(operation, leftText, rightText);
+    if (operation === "compare")
+        return { kind: "decimal", operation, exact: true, comparison: result.comparison };
+    return { operation, ...rationalToDecimal(result.text, precision, rounding) };
+}

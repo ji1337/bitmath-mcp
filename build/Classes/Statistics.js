@@ -16,18 +16,17 @@ export class Statistics {
      * @returns The median value
      */
     static median(numbers) {
-        //Sort numbers
-        numbers.sort();
+        const sorted = [...numbers].sort((a, b) => a - b);
         //Find the median index
         const medianIndex = numbers.length / 2;
         let medianValue;
         if (numbers.length % 2 !== 0) {
             //If number is odd
-            medianValue = numbers[Math.floor(medianIndex)];
+            medianValue = sorted[Math.floor(medianIndex)];
         }
         else {
             //If number is even
-            medianValue = (numbers[medianIndex] + numbers[medianIndex - 1]) / 2;
+            medianValue = (sorted[medianIndex] + sorted[medianIndex - 1]) / 2;
         }
         return medianValue;
     }
@@ -72,7 +71,9 @@ export class Statistics {
      * @returns The minimum value
      */
     static min(numbers) {
-        const minValue = Math.min(...numbers);
+        let minValue = Infinity;
+        for (const value of numbers)
+            minValue = Math.min(minValue, value);
         return minValue;
     }
     /**
@@ -81,7 +82,9 @@ export class Statistics {
      * @returns The maximum value
      */
     static max(numbers) {
-        const maxValue = Math.max(...numbers);
+        let maxValue = -Infinity;
+        for (const value of numbers)
+            maxValue = Math.max(maxValue, value);
         return maxValue;
     }
 }

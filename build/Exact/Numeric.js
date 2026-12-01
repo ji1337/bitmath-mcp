@@ -1,0 +1,136 @@
+export class NumericError extends Error {
+    code;
+    constructor(code, message) {
+        super(message);
+        this.code = code;
+        this.name = "NumericError";
+    }
+}
+// Approximate tools: any finite binary64 is acceptable because results already carry exact: false.
+export function requireFinite(value, context = "Result") {
+    if (!Number.isFinite(value))
+        throw new NumericError("NON_FINITE", `${context} is not finite`);
+    return value;
+}
+// Legacy tools: also reject integers above 2^53, where binary64 can no longer represent every integer.
+export function requireSafeBinary64(value, context = "Result") {
+    if (!Number.isFinite(value))
+        throw new NumericError("NON_FINITE", `${context} is not finite`);
+    if (Number.isInteger(value) && !Number.isSafeInteger(value))
+        throw new NumericError("PRECISION_LOSS", `${context} is an unsafe binary64 integer`);
+    return value;
+}
+export const MAX_EXACT_BITS = 8192;
+export const MAX_WIDTH = 1024;
+const INTEGER_TEXT = /^[+-]?(?:0[xX][\da-fA-F](?:_?[\da-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|\d(?:_?\d)*)$/;
+export function bitLength(value) {
+    const magnitude = value < 0n ? -value : value;
+    return magnitude === 0n ? 0 : magnitude.toString(2).length;
+}
+// |value| < 2^8192 is equivalent to bitLength(value) <= 8192 without building a binary string.
+const EXACT_LIMIT = 1n << BigInt(MAX_EXACT_BITS);
+function exceedsExactBits(value) {
+    return (value < 0n ? -value : value) >= EXACT_LIMIT;
+}
+export function requireResultSize(value) {
+    if (exceedsExactBits(value)) {
+        throw new NumericError("RESULT_TOO_LARGE", `Result exceeds ${MAX_EXACT_BITS} bits`);
+    }
+    return value;
+}
+export function gcd(left, right) {
+    let a = left < 0n ? -left : left;
+    let b = right < 0n ? -right : right;
+    while (b !== 0n)
+        [a, b] = [b, a % b];
+    return a;
+}
+// Square-and-multiply; every intermediate product is checked against the exact-result limit.
+export function power(base, exponent) {
+    if (exponent < 0n || exponent > BigInt(MAX_EXACT_BITS)) {
+        throw new NumericError("INVALID_EXPONENT", `Exponent must be from 0 to ${MAX_EXACT_BITS}`);
+    }
+    let result = 1n, factor = base, remaining = exponent;
+    while (remaining > 0n) {
+        if (remaining & 1n)
+            result = requireResultSize(result * factor);
+        remaining >>= 1n;
+        if (remaining > 0n)
+            factor = requireResultSize(factor * factor);
+    }
+    return result;
+}
+export function parseInteger(text) {
+    const trimmed = text.trim();
+    if (!INTEGER_TEXT.test(trimmed)) {
+        throw new NumericError("INVALID_INTEGER", `Invalid integer: ${text}`);
+    }
+    if (trimmed.length > MAX_EXACT_BITS + 3) {
+        throw new NumericError("INTEGER_TOO_LARGE", `Input exceeds ${MAX_EXACT_BITS} bits`);
+    }
+    const negative = trimmed.startsWith("-");
+    const magnitude = BigInt(trimmed.replace(/^[+-]/, "").replaceAll("_", ""));
+    const value = negative ? -magnitude : magnitude;
+    if (exceedsExactBits(value)) {
+        throw new NumericError("INTEGER_TOO_LARGE", `Input exceeds ${MAX_EXACT_BITS} bits`);
+    }
+    return value;
+}
+export function formatInteger(value) {
+    const sign = value < 0n ? "-" : "";
+    const magnitude = value < 0n ? -value : value;
+    return { decimal: value.toString(10), hexadecimal: `${sign}0x${magnitude.toString(16)}` };
+}
+export function requireWidth(width) {
+    if (!Number.isInteger(width) || width < 1 || width > MAX_WIDTH) {
+        throw new NumericError("INVALID_WIDTH", `Width must be an integer from 1 to ${MAX_WIDTH} bits`);
+    }
+}
+export function modulus(width) {
+    requireWidth(width);
+    return 1n << BigInt(width);
+}
+export function bounds(width, signed) {
+    const limit = modulus(width);
+    return signed
+        ? { min: -(limit >> 1n), max: (limit >> 1n) - 1n }
+        : { min: 0n, max: limit - 1n };
+}
+export function requireInRange(value, width, signed) {
+    const { min, max } = bounds(width, signed);
+    if (value < min || value > max) {
+        throw new NumericError("OUT_OF_RANGE", `${value} does not fit ${signed ? "signed" : "unsigned"} ${width}-bit integer`);
+    }
+    return value;
+}
+export function rawBits(value, width) {
+    const limit = modulus(width);
+    return ((value % limit) + limit) % limit;
+}
+export function interpretBits(bits, width, signed) {
+    const limit = modulus(width);
+    if (bits < 0n || bits >= limit) {
+        throw new NumericError("OUT_OF_RANGE", `Bit pattern does not fit ${width} bits`);
+    }
+    return signed && bits >= (limit >> 1n) ? bits - limit : bits;
+}
+export function formatBits(bits, width) {
+    requireWidth(width);
+    return {
+        hexadecimal: `0x${bits.toString(16).padStart(Math.ceil(width / 4), "0")}`,
+        binary: `0b${bits.toString(2).padStart(width, "0")}`
+    };
+}
+export function fitValue(value, width, signed, overflow) {
+    const { min, max } = bounds(width, signed);
+    if (value >= min && value <= max) {
+        return { value, overflowed: false };
+    }
+    if (overflow === "error") {
+        throw new NumericError("OVERFLOW", `${value} does not fit ${signed ? "signed" : "unsigned"} ${width}-bit integer`);
+    }
+    if (overflow === "saturate") {
+        return { value: value < min ? min : max, overflowed: true };
+    }
+    return { value: interpretBits(rawBits(value, width), width, signed), overflowed: true };
+}

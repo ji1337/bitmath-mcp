@@ -51,6 +51,12 @@ describe("Statistics", () => {
             expect(result).toBe(5);
         });
 
+        it("should sort numerically without mutating the input", () => {
+            const numbers = [10, 2, 3];
+            expect(Statistics.median(numbers)).toBe(3);
+            expect(numbers).toEqual([10, 2, 3]);
+        });
+
         it("should calculate the median of negative numbers", () => {
             const result = Statistics.median([-5, -2, -8, -1, -9]);
             expect(result).toBe(-5);
@@ -196,6 +202,11 @@ describe("Statistics", () => {
     });
 
     describe("Edge cases", () => {
+        it("should handle arrays too large for argument spreading", () => {
+            const values = Array.from({ length: 100_000 }, (_, index) => index);
+            expect(Statistics.min(values)).toBe(0);
+            expect(Statistics.max(values)).toBe(99_999);
+        });
         it("should handle empty array for median", () => {
             const result = Statistics.median([]);
             expect(isNaN(result)).toBeTruthy();
