@@ -27,8 +27,26 @@ describe("approximate advanced numerical domains", () => {
         expect(statisticsCalculate("stddev", values, undefined, undefined, true)).toMatchObject({ value: Math.sqrt(5 / 3) });
         expect(statisticsCalculate("quantile", values, undefined, 0.75)).toMatchObject({ value: 3.25 });
         expect(statisticsCalculate("quantile", [1e308, 1e308], undefined, 0.5)).toMatchObject({ value: 1e308 });
-        expect(() => statisticsCalculate("variance", [1e308, 1e308])).toThrow("not finite");
+        expect(statisticsCalculate("variance", [1e308, 1e308])).toMatchObject({ value: 0 });
         expect(values).toEqual([1, 2, 3, 4]);
         expect(() => statisticsCalculate("correlation", [1, 1], [2, 3])).toThrow("constant");
+    });
+    it("covers the legacy aggregates with compensated summation", () => {
+        expect(statisticsCalculate("sum", [1e16, 1, -1e16])).toMatchObject({ value: 1 });
+        expect(statisticsCalculate("sum", Array(10).fill(0.1))).toMatchObject({ value: 1 });
+        expect(statisticsCalculate("mean", [1, 2, 3, 4])).toMatchObject({ value: 2.5 });
+        expect(statisticsCalculate("median", [3, 1, 2])).toMatchObject({ value: 2 });
+        expect(statisticsCalculate("median", [4, 1, 3, 2])).toMatchObject({ value: 2.5 });
+        expect(statisticsCalculate("min", [3, -1, 2])).toMatchObject({ value: -1 });
+        expect(statisticsCalculate("max", [3, -1, 2])).toMatchObject({ value: 3 });
+        expect(statisticsCalculate("mode", [1, 2, 2, 3, 3])).toMatchObject({ kind: "mode", modes: [2, 3], frequency: 2 });
+        expect(statisticsCalculate("max", Array.from({ length: 100000 }, (_, index) => index))).toMatchObject({ value: 99999 });
+    });
+    it("keeps finite aggregates when a naive intermediate would overflow", () => {
+        const maximum = Number.MAX_VALUE;
+        expect(statisticsCalculate("mean", [maximum, maximum])).toMatchObject({ value: maximum });
+        expect(statisticsCalculate("median", [-maximum, maximum])).toMatchObject({ value: 0 });
+        const values = [-1e100, 1e100];
+        expect(statisticsCalculate("correlation", values, values)).toMatchObject({ value: expect.closeTo(1) });
     });
 });

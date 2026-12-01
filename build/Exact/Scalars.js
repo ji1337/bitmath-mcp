@@ -1,5 +1,6 @@
 import { formatInteger, gcd, NumericError, parseInteger, requireResultSize } from "./Numeric.js";
-const DECIMAL = /^([+-]?)(\d+)(?:\.(\d+))?$/;
+// Optional exponent so JSON numbers such as 1e-7 (whose shortest text uses one) are accepted.
+const DECIMAL = /^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
 function fraction(numerator, denominator) {
     if (denominator === 0n)
         throw new NumericError("DIVIDE_BY_ZERO", "Denominator must not be zero");
@@ -21,11 +22,11 @@ export function parseRational(input) {
     const match = input.trim().match(DECIMAL);
     if (!match)
         return fraction(parseInteger(input), 1n);
-    const scale = match[3]?.length ?? 0;
-    if (scale > 1024)
+    const scale = (match[3]?.length ?? 0) - Number(match[4] ?? "0");
+    if (Math.abs(scale) > 1024)
         throw new NumericError("DECIMAL_TOO_LARGE", "Decimal scale exceeds 1024 places");
     const coefficient = BigInt(match[2] + (match[3] ?? "")) * (match[1] === "-" ? -1n : 1n);
-    return fraction(coefficient, 10n ** BigInt(scale));
+    return scale >= 0 ? fraction(coefficient, 10n ** BigInt(scale)) : fraction(coefficient * 10n ** BigInt(-scale), 1n);
 }
 function rationalResult(value) {
     return { kind: "rational", exact: true, numerator: formatInteger(value.numerator), denominator: formatInteger(value.denominator), text: `${value.numerator}/${value.denominator}` };

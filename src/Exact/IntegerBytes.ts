@@ -56,9 +56,11 @@ function decode(bytes: number[], width: number, signed: boolean, endianness: End
     return interpretBits(bits, width, signed);
 }
 
-export function bytesToInt(bytesText: string, width: number, signed: boolean, endianness: Endianness) {
-    requireByteWidth(width);
+// Width defaults to the byte count, so a caller only states it to have the length checked.
+export function bytesToInt(bytesText: string, width: number | undefined, signed: boolean, endianness: Endianness) {
     const bytes = parseByteText(bytesText);
+    width ??= bytes.length * 8;
+    requireByteWidth(width);
     if (bytes.length !== width / 8) {
         throw new NumericError("BYTE_LENGTH_MISMATCH", `Expected exactly ${width / 8} bytes, got ${bytes.length}`);
     }

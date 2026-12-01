@@ -30,7 +30,7 @@ describe("width, interpretation, and byte boundary semantics", () => {
         expect(evaluateExpression("255 + 1", { domain: "fixed_width_integer", width: 8, signed: false, overflow: "wrap" })).toMatchObject({ overflowed: true, value: { decimal: "0" } });
         expect(evaluateExpression("ashr(0x80, 1)", { domain: "bitvector", width: 8 })).toMatchObject({ bits: { hexadecimal: "0xc0" } });
         expect(evaluateExpression("0x1e2 + 1", { domain: "bigint" })).toMatchObject({ value: { hexadecimal: "0x1e3" } });
-        expect(evaluateExpression("1.5 < 2.5", { domain: "number" })).toMatchObject({ kind: "boolean", exact: false, precision: "binary64" });
+        expect(evaluateExpression("1.5 < 2.5", { domain: "number" })).toEqual({ kind: "boolean", exact: false, value: true });
     });
     it("keeps 64-bit byte order, signedness, and pointer truncation explicit", () => {
         expect(intToBytes("-1", 64, true, "little")).toMatchObject({ bytes: "ff ff ff ff ff ff ff ff" });

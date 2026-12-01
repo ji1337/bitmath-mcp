@@ -3,6 +3,18 @@ import { fitValue, formatBits, formatInteger, gcd, interpretBits, modulus, Numer
 const precedence = { "||": 1, "&&": 2, "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3, "|": 4, "^": 5, "&": 6, "<<": 7, ">>": 7, ">>>": 7, "+": 8, "-": 8, "*": 9, "/": 9, "%": 9, "**": 10 };
 const POWER_RANK = precedence["**"];
 const NUMBER_TEXT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const IDENTIFIER = /^[A-Za-z_][A-Za-z_0-9]*$/;
+const MAX_STEPS = 64;
+export function isStepName(name) {
+    return IDENTIFIER.test(name) && name !== "true" && name !== "false" && name !== "__proto__";
+}
+// Built-in number-domain constants; a caller variable with the same name takes precedence.
+const CONSTANTS = { pi: Math.PI, e: Math.E };
+const NUMBER_FUNCTIONS = {
+    sqrt: Math.sqrt, cbrt: Math.cbrt, sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos, atan: Math.atan,
+    atan2: Math.atan2, hypot: Math.hypot, log: Math.log, log2: Math.log2, log10: Math.log10, exp: Math.exp,
+    floor: Math.floor, ceil: Math.ceil, round: Math.round, trunc: Math.trunc
+};
 function lex(expression) {
     if (expression.length > 4096)
         throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression is too long");
@@ -19,13 +31,17 @@ function lex(expression) {
         const match = number ?? name ?? op;
         if (!match)
             throw new NumericError("INVALID_EXPRESSION", `Unexpected character at offset ${i}`);
-        tokens.push({ type: number ? "number" : name ? "name" : "op", text: match[0] });
+        tokens.push({ type: number ? "number" : name ? "name" : "op", text: match[0], offset: i });
         if (tokens.length > 256)
             throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression has too many tokens");
         i += match[0].length;
     }
-    tokens.push({ type: "end", text: "" });
+    tokens.push({ type: "end", text: "", offset: expression.length });
     return tokens;
+}
+// Locates a token so the caller can fix the expression without guessing where parsing stopped.
+function where(token) {
+    return token.type === "end" ? "at end of expression" : `'${token.text}' at offset ${token.offset}`;
 }
 class Parser {
     tokens;
@@ -36,15 +52,16 @@ class Parser {
     peek() { return this.tokens[this.index]; }
     take(text) {
         const token = this.tokens[this.index];
-        if (token.type === "end" || (text !== undefined && token.text !== text))
-            throw new NumericError("INVALID_EXPRESSION", `Expected ${text ?? "an expression"}`);
+        if (token.type === "end" || (text !== undefined && token.text !== text)) {
+            throw new NumericError("INVALID_EXPRESSION", `Expected ${text === undefined ? "a value" : `'${text}'`}, found ${where(token)}`);
+        }
         this.index++;
         return token;
     }
     parse() {
         const result = this.expression(0, 0);
         if (this.peek().type !== "end")
-            throw new NumericError("INVALID_EXPRESSION", "Unexpected trailing tokens");
+            throw new NumericError("INVALID_EXPRESSION", `Expected an operator, found ${where(this.peek())}`);
         return result;
     }
     expression(minPrecedence, depth) {
@@ -89,7 +106,7 @@ class Parser {
             this.take(")");
             return { type: "call", name: token.text, args };
         }
-        throw new NumericError("INVALID_EXPRESSION", "Expected a numeric value");
+        throw new NumericError("INVALID_EXPRESSION", `Expected a value, found ${where(token)}`);
     }
 }
 function integer(value) { if (value.type !== "integer")
@@ -117,8 +134,9 @@ class Evaluator {
         this.options = options;
     }
     record(operation, result) {
-        if (this.intermediates.length < 32)
+        if (this.options.trace && this.intermediates.length < 32) {
             this.intermediates.push({ operation, value: result.type === "integer" ? result.value.toString() : result.value });
+        }
         return result;
     }
     fit(value) {
@@ -167,8 +185,11 @@ class Evaluator {
         if (node.type === "variable") {
             if (node.text === "true" || node.text === "false")
                 return { type: "boolean", value: node.text === "true" };
-            if (!Object.prototype.hasOwnProperty.call(this.options.variables ?? {}, node.text))
+            if (!Object.prototype.hasOwnProperty.call(this.options.variables ?? {}, node.text)) {
+                if (this.options.domain === "number" && Object.prototype.hasOwnProperty.call(CONSTANTS, node.text))
+                    return { type: "number", value: CONSTANTS[node.text] };
                 throw new NumericError("UNKNOWN_VARIABLE", `Variable '${node.text}' is not defined`);
+            }
             const input = this.options.variables[node.text];
             if (typeof input === "boolean")
                 return { type: "boolean", value: input };
@@ -177,9 +198,10 @@ class Evaluator {
                     throw new NumericError("INVALID_NUMBER", `Variable '${node.text}' is not decimal number text`);
                 return finite(typeof input === "number" ? input : Number(input));
             }
-            if (typeof input !== "string")
-                throw new NumericError("TYPE_MISMATCH", "Exact integer variables must be strings");
-            const value = parseInteger(input);
+            if (typeof input === "number" && !Number.isSafeInteger(input)) {
+                throw new NumericError("PRECISION_LOSS", `Variable '${node.text}' must be a safe JSON integer or exact integer text`);
+            }
+            const value = typeof input === "number" ? BigInt(input) : parseInteger(input);
             if (this.options.domain !== "bigint")
                 requireInRange(value, this.options.width, this.options.domain === "fixed_width_integer" && (this.options.signed ?? false));
             return { type: "integer", value };
@@ -240,7 +262,7 @@ class Evaluator {
             if ((op === "/" || op === "%") && b === 0n)
                 throw new NumericError("DIVIDE_BY_ZERO", "Divisor must not be zero");
             if (op === "/" && a % b !== 0n)
-                throw new NumericError("NON_INTEGRAL_QUOTIENT", "Division requires an integral quotient");
+                throw new NumericError("NON_INTEGRAL_QUOTIENT", "'/' requires an exact quotient; div(a, b) truncates toward zero");
             if (op === "**")
                 return this.record(op, this.fit(power(a, b)));
             return this.record(op, this.fit(op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "/" ? a / b : a % b));
@@ -264,16 +286,16 @@ class Evaluator {
         throw new NumericError("INVALID_EXPRESSION", `Unsupported operator '${op}'`);
     }
     call(name, args) {
-        const arity = { abs: 1, min: 2, max: 2, gcd: 2, mask: 2, rol: 2, ror: 2, ashr: 2, lshr: 2, popcount: 1, bit_length: 1, sext: 2, zext: 2, sqrt: 1, sin: 1, cos: 1, tan: 1, log: 1, exp: 1 };
-        if (!Object.prototype.hasOwnProperty.call(arity, name))
+        const arity = { abs: 1, min: 2, max: 2, gcd: 2, div: 2, mask: 2, rol: 2, ror: 2, ashr: 2, lshr: 2, popcount: 1, bit_length: 1, sext: 2, zext: 2, atan2: 2, hypot: 2 };
+        const expected = Object.hasOwn(arity, name) ? arity[name] : Object.hasOwn(NUMBER_FUNCTIONS, name) ? 1 : undefined;
+        if (expected === undefined)
             throw new NumericError("UNKNOWN_FUNCTION", `Function '${name}' is not allowed`);
-        if (args.length !== arity[name])
-            throw new NumericError("INVALID_ARGUMENT", `${name} expects ${arity[name]} arguments`);
-        if (["sqrt", "sin", "cos", "tan", "log", "exp"].includes(name)) {
+        if (args.length !== expected)
+            throw new NumericError("INVALID_ARGUMENT", `${name} expects ${expected} argument${expected === 1 ? "" : "s"}`);
+        if (Object.prototype.hasOwnProperty.call(NUMBER_FUNCTIONS, name)) {
             if (this.options.domain !== "number")
-                throw new NumericError("TYPE_MISMATCH", `${name} requires the approximate number domain`);
-            const a = number(args[0]);
-            return this.record(name, finite(name === "sqrt" ? Math.sqrt(a) : name === "sin" ? Math.sin(a) : name === "cos" ? Math.cos(a) : name === "tan" ? Math.tan(a) : name === "log" ? Math.log(a) : Math.exp(a)));
+                throw new NumericError("TYPE_MISMATCH", `${name} requires domain "number"`);
+            return this.record(name, finite(NUMBER_FUNCTIONS[name](...args.map(number))));
         }
         if (name === "min" || name === "max") {
             if (args[0].type !== args[1].type || args[0].type === "boolean")
@@ -292,6 +314,19 @@ class Evaluator {
             throw new NumericError("TYPE_MISMATCH", `${name} requires an exact integer domain`);
         if (name === "gcd")
             return this.record(name, this.fit(gcd(integer(args[0]), integer(args[1]))));
+        if (name === "div") {
+            // C and x86 div/idiv semantics: the quotient truncates toward zero, matching the sign rule of '%'.
+            if (this.options.domain === "bitvector")
+                throw new NumericError("TYPE_MISMATCH", "Bitvector arithmetic requires an explicit integer interpretation");
+            if (this.options.domain === "fixed_width_integer") {
+                this.bits(args[0]);
+                this.bits(args[1]);
+            }
+            const a = integer(args[0]), b = integer(args[1]);
+            if (b === 0n)
+                throw new NumericError("DIVIDE_BY_ZERO", "Divisor must not be zero");
+            return this.record(name, this.fit(a / b));
+        }
         if (name === "sext" || name === "zext") {
             // C-style casts on the low `bits` bits: sext(x, 8) is (int8_t)x, zext(x, 16) is (uint16_t)x.
             const bits = count(args[1]);
@@ -306,48 +341,96 @@ class Evaluator {
                 throw new NumericError("INVALID_SLICE", "Mask slice is outside width");
             return this.record(name, this.fromBits((modulus(length) - 1n) << BigInt(start)));
         }
-        const bits = this.bits(args[0]);
-        if (name === "ashr" || name === "lshr") {
-            if (this.options.width === undefined)
-                throw new NumericError("INVALID_WIDTH", "Explicit width is required for right shifts");
-            const shifted = name === "ashr" ? interpretBits(bits, this.options.width, true) >> BigInt(count(args[1])) : bits >> BigInt(count(args[1]));
-            return this.record(name, this.fromBits(shifted));
-        }
         if (name === "popcount" || name === "bit_length") {
+            const bits = this.bits(args[0]);
             if (bits < 0n)
                 throw new NumericError("INVALID_DOMAIN", `${name} requires a nonnegative value or explicit width`);
             const binary = bits.toString(2);
             const result = name === "popcount" ? [...binary].filter((x) => x === "1").length : bits === 0n ? 0 : binary.length;
             return this.record(name, this.fit(BigInt(result)));
         }
-        if (this.options.width === undefined)
-            throw new NumericError("INVALID_WIDTH", "Rotates require explicit width");
-        const shift = BigInt(count(args[1]) % this.options.width), width = BigInt(this.options.width);
-        return this.record(name, this.fromBits(name === "rol" ? (bits << shift) | (bits >> (width - shift)) : (bits >> shift) | (bits << (width - shift))));
+        const bitWidth = this.options.width;
+        if (bitWidth === undefined)
+            throw new NumericError("INVALID_WIDTH", `${name} requires an explicit width`);
+        const bits = this.options.domain === "bigint" ? requireInRange(integer(args[0]), bitWidth, false) : this.bits(args[0]);
+        const shiftCount = count(args[1]);
+        if (name === "ashr" || name === "lshr") {
+            const operand = name === "ashr" ? interpretBits(bits, bitWidth, true) : bits;
+            return this.record(name, this.fromBits(operand >> BigInt(shiftCount)));
+        }
+        const shift = BigInt(shiftCount % bitWidth), width = BigInt(bitWidth);
+        const rotated = name === "rol" ? (bits << shift) | (bits >> (width - shift)) : (bits >> shift) | (bits << (width - shift));
+        return this.record(name, this.fromBits(rawBits(rotated, bitWidth)));
     }
+}
+// Fully parenthesized source, so a caller can confirm how precedence was applied.
+function show(node) {
+    if (node.type === "literal" || node.type === "variable")
+        return node.text;
+    if (node.type === "unary")
+        return `${node.op}${node.child.type === "binary" ? `(${show(node.child)})` : show(node.child)}`;
+    if (node.type === "call")
+        return `${node.name}(${node.args.map(show).join(", ")})`;
+    return `(${show(node.left)} ${node.op} ${show(node.right)})`;
+}
+function validateOptions(options) {
+    if (options.width !== undefined)
+        requireWidth(options.width);
+    if (options.domain === "fixed_width_integer" || options.domain === "bitvector") {
+        if (options.width === undefined)
+            throw new NumericError("INVALID_WIDTH", `Domain ${options.domain} requires width`);
+    }
+    if (options.domain === "fixed_width_integer" && options.signed === undefined)
+        throw new NumericError("INVALID_SIGNEDNESS", "Domain fixed_width_integer requires signed");
 }
 // Validates options and parses once; the returned function re-evaluates the AST with optional replacement variables.
 export function compileExpression(expression, options) {
-    if (options.domain === "fixed_width_integer" || options.domain === "bitvector") {
-        if (options.width === undefined)
-            throw new NumericError("INVALID_WIDTH", "Width is required for this domain");
-        requireWidth(options.width);
-    }
-    if (options.domain === "fixed_width_integer" && options.signed === undefined)
-        throw new NumericError("INVALID_SIGNEDNESS", "Signedness is required for fixed-width integers");
-    const tokens = lex(expression), ast = new Parser(tokens).parse();
-    const normalizedExpression = tokens.slice(0, -1).map((token) => token.text).join(" ");
+    validateOptions(options);
+    const ast = new Parser(lex(expression)).parse();
+    const { domain, width, signed, overflow = "error", trace = false } = options;
     return (variables = options.variables) => {
         const evaluator = new Evaluator({ ...options, variables }), result = evaluator.evaluate(ast);
+        const details = trace ? { parsed: show(ast), intermediates: evaluator.intermediates } : {};
+        const overflowDetails = evaluator.overflowed ? { overflowed: true, warnings: [`Intermediate overflow handled with ${overflow}`] } : {};
         if (result.type === "boolean")
-            return { kind: "boolean", exact: options.domain !== "number", precision: options.domain === "number" ? "binary64" : "exact", value: result.value, normalizedExpression, intermediates: evaluator.intermediates };
+            return { kind: "boolean", exact: domain !== "number", value: result.value, ...details, ...overflowDetails };
         if (result.type === "number")
-            return { kind: "number", exact: false, precision: "binary64", value: result.value, normalizedExpression, intermediates: evaluator.intermediates, warnings: ["Approximate binary64 result"] };
-        const value = options.domain === "bigint" ? requireResultSize(result.value) : requireInRange(result.value, options.width, options.domain === "fixed_width_integer" && options.signed);
-        return { kind: options.domain, exact: true, width: options.width, signed: options.domain === "fixed_width_integer" ? options.signed : undefined, overflowed: evaluator.overflowed, value: formatInteger(value), bits: options.width === undefined ? undefined : formatBits(rawBits(value, options.width), options.width), normalizedExpression, intermediates: evaluator.intermediates,
-            ...(evaluator.overflowed ? { warnings: [`Intermediate overflow handled with ${options.overflow ?? "error"}`] } : {}) };
+            return { kind: "number", exact: false, precision: "binary64", value: result.value, ...details };
+        const value = domain === "bigint" ? requireResultSize(result.value) : requireInRange(result.value, width, domain === "fixed_width_integer" && signed);
+        return {
+            kind: domain, exact: true,
+            ...(domain === "bigint" ? {} : { width, ...(domain === "fixed_width_integer" ? { signed, overflowed: evaluator.overflowed } : {}) }),
+            value: formatInteger(value),
+            ...(width === undefined || domain === "bigint" ? {} : { bits: formatBits(rawBits(value, width), width) }),
+            ...details,
+            ...overflowDetails
+        };
     };
 }
+// Evaluates named steps in order; each result is bound as a variable for the steps after it.
+function evaluateSteps(steps, options) {
+    const names = Object.keys(steps);
+    if (names.length === 0)
+        throw new NumericError("INVALID_EXPRESSION", "Supply at least one named expression");
+    if (names.length > MAX_STEPS)
+        throw new NumericError("EXPRESSION_TOO_COMPLEX", `At most ${MAX_STEPS} named expressions`);
+    const variables = { ...options.variables }, results = {};
+    for (const name of names) {
+        if (!isStepName(name))
+            throw new NumericError("INVALID_EXPRESSION", `Step name '${name}' must be an identifier and cannot be reserved`);
+        try {
+            const result = compileExpression(steps[name], { ...options, variables })();
+            results[name] = result;
+            variables[name] = typeof result.value === "object" ? result.value.decimal : result.value;
+        }
+        catch (cause) {
+            if (cause instanceof NumericError)
+                throw new NumericError(cause.code, `Step '${name}': ${cause.message}`);
+            throw cause;
+        }
+    }
+    return { kind: "steps", results };
+}
 export function evaluateExpression(expression, options) {
-    return compileExpression(expression, options)();
+    return typeof expression === "string" ? compileExpression(expression, options)() : evaluateSteps(expression, options);
 }

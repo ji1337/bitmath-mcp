@@ -116,10 +116,9 @@ export function interpretBits(bits, width, signed) {
 }
 export function formatBits(bits, width) {
     requireWidth(width);
-    return {
-        hexadecimal: `0x${bits.toString(16).padStart(Math.ceil(width / 4), "0")}`,
-        binary: `0b${bits.toString(2).padStart(width, "0")}`
-    };
+    const hexadecimal = `0x${bits.toString(16).padStart(Math.ceil(width / 4), "0")}`;
+    // Binary text past 32 digits is hard to read reliably, so wider values show only hexadecimal.
+    return width > 32 ? { hexadecimal } : { hexadecimal, binary: `0b${bits.toString(2).padStart(width, "0")}` };
 }
 export function fitValue(value, width, signed, overflow) {
     const { min, max } = bounds(width, signed);

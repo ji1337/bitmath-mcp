@@ -10,13 +10,13 @@ export function rvaVa(direction, imageBaseText, valueText, addressWidth) {
     const value = parseInteger(valueText);
     address(imageBase, addressWidth);
     address(value, addressWidth);
-    return { kind: "address", direction, addressWidth, result: address(direction === "rva_to_va" ? imageBase + value : value - imageBase, addressWidth) };
+    return { kind: "address", direction, addressWidth, value: address(direction === "rva_to_va" ? imageBase + value : value - imageBase, addressWidth) };
 }
 export function relativeTarget(instructionEndText, displacementText, addressWidth) {
     const instructionEnd = parseInteger(instructionEndText);
     const displacement = parseInteger(displacementText);
     address(instructionEnd, addressWidth);
-    return { kind: "address", operation: "relative_target", addressWidth, result: address(instructionEnd + displacement, addressWidth) };
+    return { kind: "address", operation: "relative_target", addressWidth, value: address(instructionEnd + displacement, addressWidth) };
 }
 export function indexedAddress(baseText, indexText, strideText, addressWidth) {
     const base = parseInteger(baseText);
@@ -25,7 +25,7 @@ export function indexedAddress(baseText, indexText, strideText, addressWidth) {
     address(base, addressWidth);
     if (stride <= 0n)
         throw new NumericError("INVALID_STRIDE", "Stride must be positive");
-    return { kind: "address", operation: "indexed_address", addressWidth, result: address(base + index * stride, addressWidth) };
+    return { kind: "address", operation: "indexed_address", addressWidth, value: address(base + index * stride, addressWidth) };
 }
 export function fileRva(direction, valueText, sectionRvaText, sectionFileOffsetText, sectionRawSizeText) {
     const value = parseInteger(valueText);
@@ -41,7 +41,7 @@ export function fileRva(direction, valueText, sectionRvaText, sectionFileOffsetT
     if (delta < 0n || delta >= sectionRawSize) {
         throw new NumericError("UNMAPPED_OFFSET", "Value is outside the section's file-backed range");
     }
-    return { kind: "address", direction, result: formatInteger(targetStart + delta) };
+    return { kind: "address", direction, value: formatInteger(targetStart + delta) };
 }
 export function alignAddress(valueText, alignmentText, direction, addressWidth) {
     const value = parseInteger(valueText);
@@ -51,7 +51,7 @@ export function alignAddress(valueText, alignmentText, direction, addressWidth) 
         throw new NumericError("INVALID_ALIGNMENT", "Alignment must be a positive power of two");
     }
     const result = direction === "up" ? ((value + alignment - 1n) / alignment) * alignment : (value / alignment) * alignment;
-    return { kind: "address", operation: "align", direction, addressWidth, result: address(result, addressWidth) };
+    return { kind: "address", operation: "align", direction, addressWidth, value: address(result, addressWidth) };
 }
 export function fieldExtent(offsetText, sizeText, structureSizeText) {
     const offset = parseInteger(offsetText), size = parseInteger(sizeText);

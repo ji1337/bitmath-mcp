@@ -17,4 +17,10 @@ describe("exact rational and controlled decimal", () => {
         expect(rationalToDecimal("1/8", 2, "half_up")).toMatchObject({ value: "0.13" });
         expect(rationalToDecimal("-1/8", 2, "floor")).toMatchObject({ value: "-0.13" });
     });
+    it("reads scientific notation exactly", () => {
+        expect(decimalCalculate("add", "1e3", "2.5e-1")).toMatchObject({ value: "1000.25", exact: true });
+        expect(rationalCalculate("multiply", "1E-2", "3")).toMatchObject({ text: "3/100" });
+        expect(decimalCalculate("multiply", "1.5e+2", "2")).toMatchObject({ value: "300" });
+        expect(() => decimalCalculate("add", "1e5000", "1")).toThrow();
+    });
 });

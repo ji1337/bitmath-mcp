@@ -18,6 +18,18 @@ describe("typed expression evaluation", () => {
         expect(() => evaluateExpression("1.5 + 2", { domain: "bigint" })).toThrow("Decimal literals");
         expect(() => evaluateExpression("1 ? 2", { domain: "bigint" })).toThrow("Unexpected character");
     });
+    it("uses the explicit width for bigint rotations and right shifts", () => {
+        const options = { domain: "bigint", width: 8 } as const;
+        expect(evaluateExpression("rol(0x81, 1)", options)).toEqual({ kind: "bigint", exact: true, value: { decimal: "3", hexadecimal: "0x3" } });
+        expect(evaluateExpression("ror(0x81, 8)", options)).toMatchObject({ value: { hexadecimal: "0x81" } });
+        expect(evaluateExpression("ashr(0x80, 7)", options)).toMatchObject({ value: { decimal: "-1" } });
+        expect(evaluateExpression("lshr(0x80, 7)", options)).toMatchObject({ value: { decimal: "1" } });
+        expect(() => evaluateExpression("lshr(-1, 1)", options)).toThrow("does not fit unsigned 8-bit integer");
+    });
+    it("reports fixed-width overflow even when the final result is boolean", () => {
+        expect(evaluateExpression("(255 + 1) == 0", { domain: "fixed_width_integer", width: 8, signed: false, overflow: "wrap" }))
+            .toMatchObject({ value: true, overflowed: true, warnings: ["Intermediate overflow handled with wrap"] });
+    });
     it("binds bitwise operators tighter than comparisons", () => {
         expect(evaluateExpression("x & 0xff == 0x41", { domain: "bigint", variables: { x: "0x1241" } })).toMatchObject({ kind: "boolean", value: true });
         expect(evaluateExpression("1 << 2 | 1", { domain: "bigint" })).toMatchObject({ value: { decimal: "5" } });
@@ -38,5 +50,42 @@ describe("typed expression evaluation", () => {
         expect(evaluateExpression("2 ** 60", { domain: "number" })).toMatchObject({ exact: false, value: 2 ** 60 });
         expect(() => evaluateExpression("10 ** 400", { domain: "number" })).toThrow("not finite");
         expect(() => evaluateExpression("x + 1", { domain: "number", variables: { x: "0x10" } })).toThrow("not decimal number text");
+    });
+    it("offers number-domain functions and constants without leaking them into exact domains", () => {
+        expect(evaluateExpression("sqrt(2) ** 2", { domain: "number" })).toMatchObject({ kind: "number", exact: false });
+        expect(evaluateExpression("atan2(1, 1) * 4", { domain: "number" })).toMatchObject({ value: Math.PI });
+        expect(evaluateExpression("log(e) + cos(pi)", { domain: "number" })).toMatchObject({ value: 0 });
+        expect(evaluateExpression("pi + 1", { domain: "number", variables: { pi: 3 } })).toMatchObject({ value: 4 });
+        expect(evaluateExpression("hypot(3, 4)", { domain: "number" })).toMatchObject({ value: 5 });
+        expect(() => evaluateExpression("sqrt(4)", { domain: "bigint" })).toThrow('requires domain "number"');
+        expect(() => evaluateExpression("pi", { domain: "bigint" })).toThrow("Variable 'pi' is not defined");
+        expect(() => evaluateExpression("atan2(1)", { domain: "number" })).toThrow("atan2 expects 2 arguments");
+    });
+    it("binds earlier step results as variables in their domain", () => {
+        expect(evaluateExpression({ low: "x & 0xff", high: "x >> 8", swapped: "(low << 8) | high" }, { domain: "bitvector", width: 16, variables: { x: "0x1234" } }))
+            .toMatchObject({ kind: "steps", results: { swapped: { bits: { hexadecimal: "0x3412" } } } });
+        expect(evaluateExpression({ r: "2.5", area: "pi * r ** 2" }, { domain: "number" }))
+            .toMatchObject({ results: { area: { value: Math.PI * 6.25 } } });
+        expect(() => evaluateExpression({ "1bad": "1" }, { domain: "bigint" })).toThrow("must be an identifier");
+        expect(() => evaluateExpression({}, { domain: "bigint" })).toThrow("at least one");
+    });
+    it("names the missing option for width-bound domains", () => {
+        expect(() => evaluateExpression("1", { domain: "bitvector" })).toThrow("Domain bitvector requires width");
+        expect(() => evaluateExpression("1", { domain: "fixed_width_integer", width: 8 })).toThrow("Domain fixed_width_integer requires signed");
+    });
+    it("divides with C truncation through div and keeps '/' exact", () => {
+        expect(evaluateExpression("div(-7, 2)", { domain: "bigint" })).toMatchObject({ value: { decimal: "-3" } });
+        expect(evaluateExpression("-7 % 2", { domain: "bigint" })).toMatchObject({ value: { decimal: "-1" } });
+        expect(() => evaluateExpression("7 / 2", { domain: "bigint" })).toThrow("div(a, b) truncates toward zero");
+        expect(() => evaluateExpression("div(-128, -1)", { domain: "fixed_width_integer", width: 8, signed: true })).toThrow("does not fit");
+        expect(evaluateExpression("div(-128, -1)", { domain: "fixed_width_integer", width: 8, signed: true, overflow: "wrap" })).toMatchObject({ value: { decimal: "-128" }, overflowed: true });
+        expect(() => evaluateExpression("div(1, 0)", { domain: "bigint" })).toThrow("must not be zero");
+        expect(() => evaluateExpression("div(4, 2)", { domain: "bitvector", width: 8 })).toThrow("explicit integer interpretation");
+    });
+    it("locates parse errors", () => {
+        expect(() => evaluateExpression("(a + 1", { domain: "bigint", variables: { a: "1" } })).toThrow("Expected ')', found at end of expression");
+        expect(() => evaluateExpression("a + * 2", { domain: "bigint", variables: { a: "1" } })).toThrow("Expected a value, found '*' at offset 4");
+        expect(() => evaluateExpression("a 2", { domain: "bigint", variables: { a: "1" } })).toThrow("Expected an operator, found '2' at offset 2");
+        expect(() => evaluateExpression("a +", { domain: "bigint", variables: { a: "1" } })).toThrow("Expected a value, found at end of expression");
     });
 });

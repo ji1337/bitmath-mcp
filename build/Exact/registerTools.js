@@ -1,10 +1,9 @@
 import { z } from "zod";
 import { bitvectorCalculate, bitvectorMask, fixedWidthCalculate, fixedWidthConvert, fixedWidthShift, integerCalculate } from "./Operations.js";
-import { addTool } from "./Tool.js";
 import { alignAddress, fieldExtent, fileRva, indexedAddress, pointerConvert, relativeTarget, rvaVa } from "./ReverseEngineering.js";
 import { bytesToInt, bytesToIntArray, intToBytes, MAX_ARRAY_ELEMENTS } from "./IntegerBytes.js";
 import { floatDecode, floatEncode } from "./FloatBits.js";
-import { evaluateExpression } from "./Expression.js";
+import { evaluateExpression, isStepName } from "./Expression.js";
 import { decimalCalculate, rationalCalculate, rationalToDecimal } from "./Scalars.js";
 import { boundedFactor, combinatorial, eulerPhi, extendedGcdCalculate, modularCalculate, primalityTest } from "./NumberTheory.js";
 import { statisticsCalculate } from "./StatisticsPlus.js";
@@ -12,197 +11,233 @@ import { complexCalculate } from "./Complex.js";
 import { matrixCalculate, vectorCalculate } from "./Linear.js";
 import { numericalDifferentiate, numericalIntegrate, numericalRoot, polynomialRoots } from "./NumericalMethods.js";
 import { binomialPmf, normalProbability } from "./Probability.js";
-const integerText = z.string().describe("Exact integer text: decimal, 0x hex, 0b binary, or 0o octal; never pass a JSON number");
-const width = z.number().int().min(1).max(1024).describe("Explicit bit width");
-const addressWidth = z.union([z.literal(16), z.literal(32), z.literal(64)]).describe("Address width in bits");
-const overflow = z.enum(["error", "wrap", "saturate"]).default("error").describe("Explicit overflow handling; default rejects overflow");
-export function registerExactTools(server) {
-    addTool(server, "bigint_calculate", "Exact integer arithmetic up to 8192 bits; decimal/hex results, never binary64", {
-        operation: z.enum(["add", "subtract", "multiply", "divide_exact", "divmod", "modulo", "power", "gcd"]),
-        left: integerText,
-        right: integerText
+import { IntegerConversion } from "../Classes/IntegerConversion.js";
+import { addressWidth, approximate, bitWidth, byteOrder, byteString, decimalPlaces, defaultAddressWidth, exactNumber, integer, overflowPolicy, roundingMode, signedness } from "./Params.js";
+const BYTES = "Bytes in memory order: 'ff00', 'ff 00', IDA get_bytes output '0xff 0x0', or an array of byte numbers";
+export function registerExactTools(toolset) {
+    registerIntegerTools(toolset("integer"));
+    registerAddressTools(toolset("address"));
+    registerExpressionTool(toolset("expression"), "evaluate");
+    registerScalarTools(toolset("scalar"));
+    registerApproximateTools(toolset("approximate"));
+}
+function registerIntegerTools(add) {
+    const conversionInput = () => z.union([integer("Integer text or safe JSON integer"), z.object({
+            text: z.string().describe("Integer text"),
+            size: z.number().int().optional().describe("Byte width 1-1024; omit for minimum width")
+        }).strict()]);
+    add("int_convert", "Show an integer as decimal, hex, little-endian bytes, ASCII, and binary (IDA int_convert format)", {
+        inputs: z.union([conversionInput(), z.array(conversionInput()).min(1)]).describe("One integer or an array; use text outside the safe JSON integer range")
+    }, ({ inputs }) => {
+        return { results: IntegerConversion.convert(Array.isArray(inputs) ? inputs : [inputs]) };
+    }, (result) => JSON.stringify(result.results));
+    add("bigint_calculate", "Exact unbounded integer arithmetic (up to 8192 bits)", {
+        operation: z.enum(["add", "subtract", "multiply", "divide_exact", "divmod", "modulo", "power", "gcd"]).describe("divide_exact rejects remainders; divmod truncates toward zero"),
+        left: integer("Left operand"),
+        right: integer("Right operand")
     }, ({ operation, left, right }) => integerCalculate(operation, left, right));
-    addTool(server, "fixed_width_calculate", "Signed or unsigned fixed-width arithmetic with explicit overflow policy", {
+    add("fixed_width_calculate", "C-style fixed-width add/subtract/multiply with explicit overflow handling", {
         operation: z.enum(["add", "subtract", "multiply"]),
-        left: integerText,
-        right: integerText,
-        width,
-        signed: z.boolean(),
-        overflow
+        left: integer("Left operand; must fit the width"),
+        right: integer("Right operand; must fit the width"),
+        width: bitWidth(), signed: signedness(), overflow: overflowPolicy()
     }, ({ operation, left, right, width, signed, overflow }) => fixedWidthCalculate(operation, left, right, width, signed, overflow));
-    addTool(server, "fixed_width_convert", "Explicit value cast, signedness reinterpretation, sign extension, or zero extension", {
-        value: integerText,
-        sourceWidth: width,
-        sourceSigned: z.boolean(),
-        targetWidth: width,
-        targetSigned: z.boolean(),
-        mode: z.enum(["value", "reinterpret", "sign_extend", "zero_extend"]),
-        overflow
+    add("fixed_width_convert", "Cast between fixed-width integer types: value cast, same-width reinterpretation, sign or zero extension", {
+        value: integer("Value in the source type"),
+        sourceWidth: bitWidth("Source width in bits"), sourceSigned: signedness("Source is signed"),
+        targetWidth: bitWidth("Target width in bits"), targetSigned: signedness("Target is signed"),
+        mode: z.enum(["value", "reinterpret", "sign_extend", "zero_extend"]).describe("value keeps the number (overflow policy applies); reinterpret keeps the bits"),
+        overflow: overflowPolicy()
     }, ({ value, sourceWidth, sourceSigned, targetWidth, targetSigned, mode, overflow }) => fixedWidthConvert(value, sourceWidth, sourceSigned, targetWidth, targetSigned, mode, overflow));
-    addTool(server, "bitvector_calculate", "Fixed-width raw bit patterns; no implicit signed interpretation", {
-        operation: z.enum(["and", "or", "xor", "not", "shift_left", "shift_right", "arithmetic_shift_right", "rotate_left", "rotate_right", "extract", "insert", "set", "clear", "toggle", "test", "popcount", "leading_zeros", "trailing_zeros", "bit_length", "parity", "byte_swap"]),
-        value: integerText,
-        width,
-        other: integerText.optional().describe("Second bit pattern for and/or/xor or inserted slice"),
-        count: z.number().int().min(0).max(8192).optional().describe("Shift or rotate count"),
-        start: z.number().int().min(0).optional().describe("Zero-based low-bit index for extract"),
-        length: z.number().int().min(1).optional().describe("Explicit extracted width")
-    }, ({ operation, value, width, other, count, start, length }) => bitvectorCalculate(operation, value, width, other, count, start, length));
-    addTool(server, "bitvector_mask", "Create a width-bounded mask from a zero-based start and length", {
-        width, start: z.number().int().min(0), length: z.number().int().min(1)
-    }, ({ width, start, length }) => bitvectorMask(width, start, length));
-    addTool(server, "fixed_width_shift", "Logical or arithmetic right shift of an explicitly signed/unsigned fixed-width integer", {
-        value: integerText, width, signed: z.boolean(), count: z.number().int().min(0).max(8192),
-        mode: z.enum(["logical_right", "arithmetic_right"])
+    add("fixed_width_shift", "Logical or arithmetic right shift of a signed or unsigned fixed-width integer", {
+        value: integer("Value; must fit the width"), width: bitWidth(), signed: signedness(),
+        count: z.number().int().min(0).max(8192).describe("Shift count"),
+        mode: z.enum(["logical_right", "arithmetic_right"]).describe("arithmetic_right requires signed")
     }, ({ value, width, signed, count, mode }) => fixedWidthShift(value, width, signed, count, mode));
-    addTool(server, "int_to_bytes", "Encode an exact signed/unsigned integer to fixed-width bytes with explicit endianness", {
-        value: integerText,
-        width: width.describe("Width in bits; must be divisible by 8"),
-        signed: z.boolean(),
-        endianness: z.enum(["little", "big"])
+    add("bitvector_calculate", "Raw unsigned bit-pattern operations at an explicit width: logic, shifts, rotates, slices, single bits, counts, byte swap", {
+        operation: z.enum(["and", "or", "xor", "not", "shift_left", "shift_right", "arithmetic_shift_right", "rotate_left", "rotate_right", "extract", "insert", "set", "clear", "toggle", "test", "popcount", "leading_zeros", "trailing_zeros", "bit_length", "parity", "byte_swap"]),
+        value: integer("Unsigned bit pattern"),
+        width: bitWidth(),
+        other: integer("Second pattern for and/or/xor, or the slice for insert").optional(),
+        count: z.number().int().min(0).max(8192).optional().describe("Count for shifts and rotates"),
+        start: z.number().int().min(0).optional().describe("Zero-based low bit for extract/insert, or the bit index for set/clear/toggle/test"),
+        length: z.number().int().min(1).optional().describe("Slice length for extract/insert")
+    }, ({ operation, value, width, other, count, start, length }) => bitvectorCalculate(operation, value, width, other, count, start, length));
+    add("bitvector_mask", "Mask of `length` one bits starting at zero-based bit `start`", {
+        width: bitWidth(),
+        start: z.number().int().min(0).describe("Lowest set bit"),
+        length: z.number().int().min(1).describe("Number of set bits")
+    }, ({ width, start, length }) => bitvectorMask(width, start, length));
+    add("int_to_bytes", "Encode an integer as fixed-width bytes", {
+        value: integer("Value; must fit the width"),
+        width: bitWidth("Width in bits, divisible by 8"), signed: signedness(), endianness: byteOrder()
     }, ({ value, width, signed, endianness }) => intToBytes(value, width, signed, endianness));
-    const byteText = z.string().describe("Hex bytes in memory order: 'ff00', 'ff 00', 'ff,00', or IDA MCP get_bytes output such as '0xff 0x0'");
-    addTool(server, "bytes_to_int", "Decode exact fixed-width bytes with explicit signedness and endianness", {
-        bytes: byteText,
-        width: width.describe("Width in bits; must match the byte count exactly"),
-        signed: z.boolean(),
-        endianness: z.enum(["little", "big"])
+    add("bytes_to_int", "Decode one fixed-width integer from bytes", {
+        bytes: byteString(BYTES),
+        width: bitWidth("Width in bits (default 8 * byte count)").optional(), signed: signedness(), endianness: byteOrder()
     }, ({ bytes, width, signed, endianness }) => bytesToInt(bytes, width, signed, endianness));
-    addTool(server, "bytes_to_int_array", `Decode consecutive equal-width integers (jump tables, vtables, offset arrays) from one byte string; at most ${MAX_ARRAY_ELEMENTS} elements`, {
-        bytes: byteText,
-        width: width.describe("Element width in bits; the byte count must be a whole number of elements"),
-        signed: z.boolean(),
-        endianness: z.enum(["little", "big"])
+    add("bytes_to_int_array", `Decode consecutive equal-width integers (jump tables, vtables, offset arrays), up to ${MAX_ARRAY_ELEMENTS} elements`, {
+        bytes: byteString(BYTES),
+        width: bitWidth("Element width in bits, divisible by 8"), signed: signedness(), endianness: byteOrder()
     }, ({ bytes, width, signed, endianness }) => bytesToIntArray(bytes, width, signed, endianness));
-    const floatFormat = z.enum(["f16", "bf16", "f32", "f64"]).describe("IEEE 754 binary16, bfloat16, binary32, or binary64");
-    addTool(server, "float_encode", "Encode decimal text as IEEE 754 bits with exact round-to-nearest-even; reports whether rounding occurred", {
-        format: floatFormat,
-        value: z.string().describe("Decimal text such as '0.1', '-0', '1e-7', 'inf', or 'nan'")
+    const floatFormat = () => z.enum(["f16", "bf16", "f32", "f64"]).describe("IEEE 754 binary16, bfloat16, binary32, or binary64");
+    add("float_encode", "Encode decimal text as IEEE 754 bits (round to nearest even; reports rounding)", {
+        format: floatFormat(),
+        value: exactNumber("Decimal text such as '0.1', '-0', '1e-7', 'inf', or 'nan'; JSON numbers use their shortest decimal text")
     }, ({ format, value }) => floatEncode(format, value));
-    addTool(server, "float_decode", "Decode IEEE 754 bits to sign, exponent, fraction, class, and the shortest round-trip decimal", {
-        format: floatFormat,
-        bits: integerText.describe("Raw bit pattern as integer text, e.g. '0x3dcccccd'; use bytes_to_int first for memory bytes")
+    add("float_decode", "Decode IEEE 754 bits to class, sign, exponent, fraction, and the shortest round-trip decimal", {
+        format: floatFormat(),
+        bits: integer("Raw bit pattern, e.g. '0x3dcccccd'; decode memory bytes with bytes_to_int first")
     }, ({ format, bits }) => floatDecode(format, bits));
-    addTool(server, "rva_va", "Calculate RVA <-> virtual address from a supplied image base; no IDA access", {
+}
+function registerAddressTools(add) {
+    add("rva_va", "Convert between RVA and virtual address using a supplied image base", {
         direction: z.enum(["rva_to_va", "va_to_rva"]),
-        imageBase: integerText,
-        value: integerText,
-        addressWidth
+        imageBase: integer("Image base"),
+        value: integer("RVA or VA to convert"),
+        addressWidth: defaultAddressWidth()
     }, ({ direction, imageBase, value, addressWidth }) => rvaVa(direction, imageBase, value, addressWidth));
-    addTool(server, "relative_target", "Calculate an instruction target from its end address and signed displacement", {
-        instructionEnd: integerText,
-        displacement: integerText.describe("Signed mathematical displacement, not an uninterpreted encoded bit pattern"),
-        addressWidth
+    add("relative_target", "Branch or RIP-relative target: instruction end address + signed displacement", {
+        instructionEnd: integer("Address of the next instruction (instruction address + length)"),
+        displacement: integer("Signed displacement value, e.g. -16; decode raw bytes with bytes_to_int signed=true"),
+        addressWidth: defaultAddressWidth()
     }, ({ instructionEnd, displacement, addressWidth }) => relativeTarget(instructionEnd, displacement, addressWidth));
-    addTool(server, "indexed_address", "Calculate base + index * stride from supplied values", {
-        base: integerText,
-        index: integerText,
-        stride: integerText,
-        addressWidth
+    add("indexed_address", "Element address: base + index * stride", {
+        base: integer("Array base address"), index: integer("Element index"), stride: integer("Element size in bytes"),
+        addressWidth: defaultAddressWidth()
     }, ({ base, index, stride, addressWidth }) => indexedAddress(base, index, stride, addressWidth));
-    addTool(server, "file_rva", "Convert an RVA and file offset within a supplied file-backed section", {
+    add("file_rva", "Convert between file offset and RVA inside one file-backed section (values from the section header)", {
         direction: z.enum(["file_offset_to_rva", "rva_to_file_offset"]),
-        value: integerText,
-        sectionRva: integerText,
-        sectionFileOffset: integerText,
-        sectionRawSize: integerText
+        value: integer("File offset or RVA to convert"),
+        sectionRva: integer("Section VirtualAddress"),
+        sectionFileOffset: integer("Section PointerToRawData"),
+        sectionRawSize: integer("Section SizeOfRawData")
     }, ({ direction, value, sectionRva, sectionFileOffset, sectionRawSize }) => fileRva(direction, value, sectionRva, sectionFileOffset, sectionRawSize));
-    addTool(server, "align_address", "Align an address to a supplied power-of-two boundary", {
-        value: integerText,
-        alignment: integerText,
-        direction: z.enum(["up", "down"]),
-        addressWidth
+    add("align_address", "Round an address up or down to a power-of-two alignment", {
+        value: integer("Address"), alignment: integer("Power-of-two alignment, e.g. 0x1000"),
+        direction: z.enum(["up", "down"]), addressWidth: defaultAddressWidth()
     }, ({ value, alignment, direction, addressWidth }) => alignAddress(value, alignment, direction, addressWidth));
-    addTool(server, "field_extent", "Calculate field end offset from caller-supplied structure facts", {
-        offset: integerText, size: integerText, structureSize: integerText.optional()
+    add("field_extent", "End offset of a structure field, optionally checked against the structure size", {
+        offset: integer("Field offset"), size: integer("Field size in bytes"),
+        structureSize: integer("Structure size in bytes").optional()
     }, ({ offset, size, structureSize }) => fieldExtent(offset, size, structureSize));
-    addTool(server, "pointer_convert", "Convert pointer width with explicit truncation policy", {
-        value: integerText, sourceWidth: addressWidth, targetWidth: addressWidth,
-        narrowing: z.enum(["error", "truncate"]).default("error")
+    add("pointer_convert", "Convert a pointer between 16/32/64-bit widths; narrowing needs truncate", {
+        value: integer("Pointer value"),
+        sourceWidth: addressWidth("Source width in bits"), targetWidth: addressWidth("Target width in bits"),
+        narrowing: z.enum(["error", "truncate"]).default("error").describe("Narrowing policy (default error)")
     }, ({ value, sourceWidth, targetWidth, narrowing }) => pointerConvert(value, sourceWidth, targetWidth, narrowing));
-    const expressionSchema = {
-        expression: z.string().min(1).max(4096),
-        domain: z.enum(["bigint", "fixed_width_integer", "bitvector", "number"]),
-        variables: z.record(z.union([integerText, z.number().finite(), z.boolean()])).optional(),
-        width: width.optional(),
-        signed: z.boolean().optional(),
-        overflow
-    };
-    const evaluate = ({ expression, domain, variables, width, signed, overflow }) => evaluateExpression(expression, { domain, variables, width, signed, overflow });
-    addTool(server, "evaluate", "Safely evaluate a typed numeric expression using a restricted AST; never executes JavaScript", expressionSchema, evaluate);
-    addTool(server, "calculate", "Alias of evaluate for safe typed numeric expression evaluation", expressionSchema, evaluate);
-    addTool(server, "rational_calculate", "Exact normalized rational arithmetic and comparison", {
+}
+export function registerExpressionTool(add, name) {
+    const description = name === "calculate" ? "Alias of evaluate with tracing enabled by default" : [
+        "Evaluate an arithmetic/bitwise expression with a restricted parser (no JavaScript).",
+        "Operators, loosest first as in Python: || && comparisons | ^ & << >> >>> + - * / % ** and unary - ~ !.",
+        "In integer domains '/' must divide exactly (div(a, b) truncates toward zero) and '%' takes the dividend's sign, as in C.",
+        "Functions: abs min max gcd div sext(x, bits) zext(x, bits) mask(start, length) popcount bit_length; with a width: rol ror ashr lshr (x, count).",
+        "The number domain adds sqrt cbrt exp log log2 log10 sin cos tan asin acos atan atan2 hypot floor ceil round trunc and the constants pi, e.",
+        "Pass {name: expression, ...} to chain steps: each result becomes a variable for later steps."
+    ].join(" ");
+    const expressionText = () => z.string().min(1).max(4096);
+    const stepName = z.string().refine(isStepName, "Step name must be an identifier and cannot be reserved");
+    add(name, description, {
+        expression: z.union([expressionText(), z.record(stepName, expressionText())])
+            .describe("Expression text, or {name: expression, ...} evaluated in order, e.g. {\"end\": \"addr + 5\", \"target\": \"end + sext(disp, 32)\"}"),
+        domain: z.enum(["bigint", "fixed_width_integer", "bitvector", "number"]).default("bigint")
+            .describe("bigint: exact unbounded (default); fixed_width_integer: needs width and signed; bitvector: raw bits, needs width; number: approximate binary64"),
+        variables: z.record(z.union([z.string(), z.number(), z.boolean()])).optional()
+            .describe("Named inputs; exact domains take integer text or safe JSON integers"),
+        width: bitWidth().optional(),
+        signed: z.boolean().optional().describe("Required for fixed_width_integer"),
+        overflow: overflowPolicy(),
+        trace: z.boolean().default(name === "calculate").describe("Also return the fully parenthesized parse and intermediate values")
+    }, ({ expression, domain, variables, width, signed, overflow, trace }) => evaluateExpression(expression, { domain, variables, width, signed, overflow, trace }));
+}
+function registerScalarTools(add) {
+    add("rational_calculate", "Exact fraction arithmetic and comparison; results are reduced", {
         operation: z.enum(["add", "subtract", "multiply", "divide", "compare"]),
-        left: z.string().describe("Exact integer, decimal, or numerator/denominator text"),
-        right: z.string().describe("Exact integer, decimal, or numerator/denominator text")
+        left: exactNumber("Integer, decimal, or 'p/q' text"),
+        right: exactNumber("Integer, decimal, or 'p/q' text")
     }, ({ operation, left, right }) => rationalCalculate(operation, left, right));
-    addTool(server, "rational_to_decimal", "Convert a rational to decimal; repeating results require explicit decimal places", {
-        value: z.string(), precision: z.number().int().min(0).max(1024).optional().describe("Decimal places"),
-        rounding: z.enum(["half_even", "half_up", "toward_zero", "floor", "ceiling"]).default("half_even")
+    add("rational_to_decimal", "Convert a fraction to decimal text; repeating decimals need decimal places", {
+        value: exactNumber("Integer, decimal, or 'p/q' text"), precision: decimalPlaces(), rounding: roundingMode()
     }, ({ value, precision, rounding }) => rationalToDecimal(value, precision, rounding));
-    addTool(server, "decimal_calculate", "Base-10 arithmetic with exact results where possible and explicit rounding for division", {
+    add("decimal_calculate", "Exact base-10 arithmetic; division rounds only when given decimal places", {
         operation: z.enum(["add", "subtract", "multiply", "divide", "compare"]),
-        left: z.string(), right: z.string(), precision: z.number().int().min(0).max(1024).optional().describe("Decimal places"),
-        rounding: z.enum(["half_even", "half_up", "toward_zero", "floor", "ceiling"]).default("half_even")
+        left: exactNumber("Decimal text"), right: exactNumber("Decimal text"),
+        precision: decimalPlaces(), rounding: roundingMode()
     }, ({ operation, left, right, precision, rounding }) => decimalCalculate(operation, left, right, precision, rounding));
-    addTool(server, "modular_calculate", "Exact modular arithmetic, exponentiation, and inverse", {
-        operation: z.enum(["add", "subtract", "multiply", "power", "inverse"]), left: integerText,
-        right: integerText.optional(), modulus: integerText
+    add("modular_calculate", "Modular add/subtract/multiply/power/inverse (e.g. multiplicative inverse mod 2^32)", {
+        operation: z.enum(["add", "subtract", "multiply", "power", "inverse"]),
+        left: integer("Value (base for power)"),
+        right: integer("Second operand or exponent; omit for inverse").optional(),
+        modulus: integer("Positive modulus")
     }, ({ operation, left, right, modulus }) => modularCalculate(operation, left, modulus, right));
-    addTool(server, "extended_gcd", "Extended Euclidean algorithm with Bezout coefficients", {
-        left: integerText, right: integerText
+    add("extended_gcd", "gcd(left, right) with Bezout coefficients x, y where left*x + right*y = gcd", {
+        left: integer("Left value"), right: integer("Right value")
     }, ({ left, right }) => extendedGcdCalculate(left, right));
-    addTool(server, "is_prime", "Deterministic primality testing for unsigned 64-bit integers", {
-        value: integerText
+    add("is_prime", "Deterministic primality test for values up to 2^64 - 1", {
+        value: integer("Value")
     }, ({ value }) => primalityTest(value));
-    addTool(server, "factor_bounded", "Bounded trial factorization; reports incomplete results explicitly", {
-        value: integerText, maxDivisions: z.number().int().min(1).max(1000000).default(100000)
+    const budget = () => z.number().int().min(1).max(1000000).default(100000).describe("Trial-division budget (default 100000)");
+    add("factor_bounded", "Prime factorization by bounded trial division; reports complete: false when the budget runs out", {
+        value: integer("Positive value"), maxDivisions: budget()
     }, ({ value, maxDivisions }) => boundedFactor(value, maxDivisions));
-    addTool(server, "euler_phi", "Exact Euler totient when factorization completes within the supplied budget", {
-        value: integerText, maxDivisions: z.number().int().min(1).max(1000000).default(100000)
+    add("euler_phi", "Euler totient; fails if factorization does not complete within the budget", {
+        value: integer("Positive value"), maxDivisions: budget()
     }, ({ value, maxDivisions }) => eulerPhi(value, maxDivisions));
-    addTool(server, "combinatorial", "Exact factorial, combinations, or permutations within the result-size limit", {
-        operation: z.enum(["factorial", "combinations", "permutations"]), n: integerText, k: integerText.optional()
+    add("combinatorial", "Exact factorial n!, combinations C(n,k), or permutations P(n,k) for n <= 10000", {
+        operation: z.enum(["factorial", "combinations", "permutations"]),
+        n: integer("n"), k: integer("k; required for combinations and permutations").optional()
     }, ({ operation, n, k }) => combinatorial(operation, n, k));
-    const approximate = z.number().finite().describe("Approximate finite binary64 number; use exact tools for integers above 2^53 that must stay exact");
-    addTool(server, "statistics_calculate", "Variance, standard deviation, quantile, covariance, or correlation using binary64", {
-        operation: z.enum(["variance", "stddev", "quantile", "covariance", "correlation"]),
-        values: z.array(approximate).min(1).max(100000), other: z.array(approximate).min(1).max(100000).optional(),
-        quantile: approximate.optional(), sample: z.boolean().default(false)
+    add("binomial_pmf", "Exact binomial probability P(X = successes) as a reduced fraction", {
+        trials: z.number().int().min(0).max(1000).describe("Number of trials"),
+        successes: z.number().int().min(0).max(1000).describe("Number of successes"),
+        probability: exactNumber("Success probability as decimal or 'p/q' text")
+    }, ({ trials, successes, probability }) => binomialPmf(trials, successes, probability));
+}
+function registerApproximateTools(add) {
+    const values = () => z.array(approximate()).min(1).max(100000);
+    add("statistics_calculate", "Binary64 statistics: sum, mean, median, mode, min, max, variance, stddev, quantile, covariance, correlation", {
+        operation: z.enum(["sum", "mean", "median", "mode", "min", "max", "variance", "stddev", "quantile", "covariance", "correlation"]),
+        values: values().describe("Observations"),
+        other: values().optional().describe("Second data set for covariance and correlation"),
+        quantile: approximate("Quantile in [0, 1]").optional(),
+        sample: z.boolean().default(false).describe("Use the sample (n - 1) divisor")
     }, ({ operation, values, other, quantile, sample }) => statisticsCalculate(operation, values, other, quantile, sample));
-    const complex = z.tuple([approximate, approximate]);
-    addTool(server, "complex_calculate", "Complex arithmetic and elementary functions with explicit approximate binary64 results", {
+    const complex = () => z.tuple([approximate(), approximate()]).describe("[real, imaginary]");
+    add("complex_calculate", "Binary64 complex arithmetic, polar parts, real powers, n-th roots (degree <= 32), exp/log/sin/cos", {
         operation: z.enum(["add", "subtract", "multiply", "divide", "magnitude", "argument", "conjugate", "power", "roots", "exp", "log", "sin", "cos"]),
-        left: complex, right: complex.optional(), exponent: approximate.optional()
+        left: complex(), right: complex().optional(),
+        exponent: approximate("Real exponent for power, or root degree for roots").optional()
     }, ({ operation, left, right, exponent }) => complexCalculate(operation, left, right, exponent));
-    const vector = z.array(approximate).min(1).max(32);
-    const matrix = z.array(vector).min(1).max(32);
-    addTool(server, "vector_calculate", "Dot/cross products and Euclidean norm with explicit dimensions", {
-        operation: z.enum(["dot", "cross", "norm"]), left: vector, right: vector.optional()
+    const vector = () => z.array(approximate()).min(1).max(32);
+    const matrix = () => z.array(vector()).min(1).max(32).describe("Rows of a matrix, at most 32x32");
+    add("vector_calculate", "Binary64 dot product, 3D cross product, or Euclidean norm", {
+        operation: z.enum(["dot", "cross", "norm"]), left: vector(), right: vector().optional()
     }, ({ operation, left, right }) => vectorCalculate(operation, left, right));
-    addTool(server, "matrix_calculate", "Matrix products, transpose, determinant, inverse, norm, linear solve, and 2x2 eigenpairs", {
+    add("matrix_calculate", "Binary64 matrix multiply, transpose, determinant, inverse, Frobenius norm, solve Ax = b, 2x2 eigenpairs", {
         operation: z.enum(["multiply", "transpose", "determinant", "inverse", "norm", "solve", "eigen_2x2"]),
-        left: matrix, rightMatrix: matrix.optional(), rightVector: vector.optional(), tolerance: z.number().finite().min(0).lt(1).default(1e-12)
+        left: matrix(), rightMatrix: matrix().optional(), rightVector: vector().optional().describe("b for solve"),
+        tolerance: z.number().finite().min(0).lt(1).default(1e-12).describe("Relative pivot tolerance")
     }, ({ operation, left, rightMatrix, rightVector, tolerance }) => matrixCalculate(operation, left, rightMatrix, rightVector, tolerance));
-    addTool(server, "polynomial_roots", "Approximate linear and quadratic roots, including complex quadratic roots", {
-        coefficients: z.array(approximate).min(2).max(3).describe("Highest-degree coefficient first")
+    add("polynomial_roots", "Roots of a linear or quadratic polynomial, including complex roots", {
+        coefficients: z.array(approximate()).min(2).max(3).describe("Highest-degree coefficient first, e.g. [1, -3, 2]")
     }, ({ coefficients }) => polynomialRoots(coefficients));
-    addTool(server, "numerical_root", "Bounded bisection root finder over a safe number-domain expression in x", {
-        expression: z.string().min(1).max(4096), lower: approximate, upper: approximate,
+    const fx = () => z.string().min(1).max(4096).describe("Number-domain expression in x, e.g. 'x ** 2 - 2'");
+    add("numerical_root", "Bisection root of f(x) on [lower, upper]; endpoints must bracket a sign change", {
+        expression: fx(), lower: approximate(), upper: approximate(),
         tolerance: z.number().finite().positive().default(1e-10), maxIterations: z.number().int().min(1).max(10000).default(100)
     }, ({ expression, lower, upper, tolerance, maxIterations }) => numericalRoot(expression, lower, upper, tolerance, maxIterations));
-    addTool(server, "numerical_integrate", "Composite Simpson integration with explicit error estimate and convergence status", {
-        expression: z.string().min(1).max(4096), lower: approximate, upper: approximate,
-        segments: z.number().int().min(2).max(2000).default(100), tolerance: z.number().finite().positive().default(1e-8)
+    add("numerical_integrate", "Simpson integral of f(x) from lower to upper with an error estimate", {
+        expression: fx(), lower: approximate(), upper: approximate(),
+        segments: z.number().int().min(2).max(2000).default(100).describe("Even segment count"),
+        tolerance: z.number().finite().positive().default(1e-8)
     }, ({ expression, lower, upper, segments, tolerance }) => numericalIntegrate(expression, lower, upper, segments, tolerance));
-    addTool(server, "numerical_differentiate", "Central-difference differentiation with explicit error estimate and convergence status", {
-        expression: z.string().min(1).max(4096), x: approximate,
-        step: approximate.refine((value) => value > 0, "Step must be positive").default(1e-5), tolerance: z.number().finite().positive().default(1e-6)
+    add("numerical_differentiate", "Central-difference derivative of f(x) at x with an error estimate", {
+        expression: fx(), x: approximate(),
+        step: z.number().finite().positive().default(1e-5), tolerance: z.number().finite().positive().default(1e-6)
     }, ({ expression, x, step, tolerance }) => numericalDifferentiate(expression, x, step, tolerance));
-    addTool(server, "binomial_pmf", "Exact binomial probability for rational success probability", {
-        trials: z.number().int().min(0).max(1000), successes: z.number().int().min(0).max(1000), probability: z.string()
-    }, ({ trials, successes, probability }) => binomialPmf(trials, successes, probability));
-    addTool(server, "normal_probability", "Approximate normal PDF or CDF with explicit binary64 and CDF error bound", {
-        operation: z.enum(["pdf", "cdf"]), x: approximate, mean: approximate.default(0), standardDeviation: approximate.refine((value) => value > 0, "Standard deviation must be positive").default(1)
+    add("normal_probability", "Normal distribution PDF or CDF (CDF absolute error below 7.5e-8)", {
+        operation: z.enum(["pdf", "cdf"]), x: approximate(),
+        mean: approximate().default(0), standardDeviation: z.number().finite().positive().default(1)
     }, ({ operation, x, mean, standardDeviation }) => normalProbability(operation, x, mean, standardDeviation));
 }

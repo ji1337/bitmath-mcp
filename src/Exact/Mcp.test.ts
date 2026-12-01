@@ -9,14 +9,23 @@ afterEach(async () => {
     await Promise.all(openClients.splice(0).map((client) => client.close()));
 });
 
-async function connectedClient() {
-    const server = createServer();
+async function connectedClient(toolsets?: string) {
+    const server = createServer({ toolsets });
     const client = new Client({ name: "math-mcp-test", version: "1.0.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     await client.connect(clientTransport);
     openClients.push(client);
     return client;
+}
+
+const LEGACY = ["add", "subtract", "multiply", "division", "modulo", "sum", "mean", "median", "min", "max", "mode", "floor", "ceiling", "round",
+    "sin", "arcsin", "cos", "arccos", "tan", "arctan", "radiansToDegrees", "degreesToRadians", "calculate"];
+
+async function errorOf(client: Client, name: string, args: Record<string, unknown>) {
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).toBe(true);
+    return (result.structuredContent as { error: { code: string; message: string } }).error;
 }
 
 describe("MCP exact tools", () => {
@@ -29,12 +38,22 @@ describe("MCP exact tools", () => {
         expect(names).toContain("rva_va");
         expect(names).toContain("int_convert");
         expect(names).toContain("evaluate");
-        expect(names).toContain("calculate");
         expect(names).toContain("decimal_calculate");
         expect(names).toContain("rational_calculate");
         expect(names).toContain("matrix_calculate");
         expect(names).toContain("numerical_root");
         expect(names).toContain("bitvector_mask");
+        expect(names.filter((name) => LEGACY.includes(name))).toEqual([]);
+    });
+
+    it("selects toolsets and keeps every parameter schema inline", async () => {
+        const all = (await (await connectedClient("all")).listTools()).tools;
+        const names = all.map((tool) => tool.name);
+        for (const name of LEGACY) expect(names).toContain(name);
+        expect(JSON.stringify(all)).not.toContain("$ref");
+        const address = (await (await connectedClient("address")).listTools()).tools.map((tool) => tool.name);
+        expect(address).toEqual(["rva_va", "relative_target", "indexed_address", "file_rva", "align_address", "field_extent", "pointer_convert"]);
+        expect(() => createServer({ toolsets: "integer,bogus" })).toThrow("Unknown toolset bogus");
     });
 
     it("returns structured exact values and typed errors over MCP", async () => {
@@ -57,9 +76,8 @@ describe("MCP exact tools", () => {
     });
 
     it("keeps legacy plain-text results and marks every tool read-only", async () => {
-        const client = await connectedClient();
+        const client = await connectedClient("all");
         const { tools } = await client.listTools();
-        expect(tools.length).toBeGreaterThan(50);
         expect(tools.every((tool) => tool.annotations?.readOnlyHint === true && tool.annotations?.openWorldHint === false)).toBe(true);
         const sum = await client.callTool({ name: "add", arguments: { firstNumber: 1.5, secondNumber: 2 } });
         expect(sum.content).toEqual([{ type: "text", text: "3.5" }]);
@@ -83,7 +101,7 @@ describe("MCP exact tools", () => {
     });
 
     it("rejects unsafe legacy integer inputs and results over MCP", async () => {
-        const client = await connectedClient();
+        const client = await connectedClient("all");
         const unsafeInput = await client.callTool({
             name: "add",
             arguments: { firstNumber: 9007199254740992, secondNumber: 0 }
@@ -120,5 +138,90 @@ describe("MCP exact tools", () => {
         expect(decimal.structuredContent).toMatchObject({ ok: true, kind: "decimal", exact: false, value: "0.333333" });
         const matrix = await client.callTool({ name: "matrix_calculate", arguments: { operation: "multiply", left: [[1, 2]], rightMatrix: [[3], [4]] } });
         expect(matrix.structuredContent).toMatchObject({ ok: true, kind: "matrix", value: [[11]] });
+    });
+
+    it("reports argument mistakes as one-line INVALID_ARGUMENTS errors", async () => {
+        const client = await connectedClient();
+        expect(await errorOf(client, "bytes_to_int_array", { bytes: "0x41 0x0", signed: false }))
+            .toEqual({ code: "INVALID_ARGUMENTS", message: "width: Required" });
+        expect((await errorOf(client, "bigint_calculate", { operation: "add", right: "1" })).message).toBe("left: Required");
+        const badEnum = await errorOf(client, "bitvector_calculate", { operation: "shift", value: "1", width: 8, count: 1 });
+        expect(badEnum.message).toMatch(/^operation: 'shift' is not valid \(did you mean 'shift_left' or 'shift_right'\?\); expected one of and, or, xor, /);
+        expect(await errorOf(client, "bytes_to_int", { bytes: "41 00", width: 16, signed: false, endian: "big" })).toEqual({
+            code: "INVALID_ARGUMENTS",
+            message: "Unknown argument 'endian' (did you mean 'endianness'?); valid arguments: bytes, width, signed, endianness"
+        });
+        expect((await errorOf(client, "bigint_calculate", { operation: "add", left: 2 ** 60, right: "1" })).message)
+            .toBe("left: JSON number 1152921504606847000 is outside the safe integer range; pass it as a string to preserve its digits");
+        expect((await errorOf(client, "bigint_calculate", { operation: "add", left: true, right: "1" })).message)
+            .toBe("left: expected string or number, received boolean");
+    });
+
+    it("accepts JSON integers, byte arrays, and documented defaults", async () => {
+        const client = await connectedClient();
+        const sum = await client.callTool({ name: "bigint_calculate", arguments: { operation: "add", left: 4096, right: 1 } });
+        expect(sum.structuredContent).toMatchObject({ ok: true, value: { decimal: "4097" } });
+        const bytes = await client.callTool({ name: "bytes_to_int", arguments: { bytes: [0x41, 0], width: 16, signed: false } });
+        expect(bytes.structuredContent).toMatchObject({ ok: true, value: { hexadecimal: "0x41" } });
+        const va = await client.callTool({ name: "rva_va", arguments: { direction: "rva_to_va", imageBase: "0x140000000", value: 0x1234 } });
+        expect(va.structuredContent).toMatchObject({ ok: true, addressWidth: 64, value: { hexadecimal: "0x140001234" } });
+        const address = await client.callTool({ name: "evaluate", arguments: { expression: "base + idx * 8", variables: { base: 4096, idx: 3 } } });
+        expect(address.structuredContent).toEqual({ ok: true, kind: "bigint", exact: true, value: expect.objectContaining({ decimal: "4120" }) });
+        expect((await errorOf(client, "evaluate", { expression: "x + 1", variables: { x: 1.5 } })).code).toBe("PRECISION_LOSS");
+    });
+
+    it("repairs parameter-name case and enum spellings that cannot change meaning", async () => {
+        const client = await connectedClient();
+        const va = await client.callTool({ name: "rva_va", arguments: { direction: "RVA_TO_VA", image_base: "0x400000", value: "0x10", address_width: 32 } });
+        expect(va.structuredContent).toMatchObject({ ok: true, direction: "rva_to_va", addressWidth: 32, value: { hexadecimal: "0x400010" } });
+        const rotated = await client.callTool({ name: "bitvector_calculate", arguments: { operation: "rol", value: "0x81", width: 8, count: 1 } });
+        expect(rotated.structuredContent).toMatchObject({ ok: true, bits: { hexadecimal: "0x03" } });
+        const swapped = await client.callTool({ name: "int_to_bytes", arguments: { value: "0x1234", width: 16, signed: false, endianness: "BE" } });
+        expect(swapped.structuredContent).toMatchObject({ ok: true, endianness: "big", bytes: "12 34" });
+        // Both spellings of one parameter: the stray one is reported rather than silently dropped.
+        expect((await errorOf(client, "rva_va", { direction: "rva_to_va", imageBase: "0x1", image_base: "0x2", value: "0" })).message)
+            .toMatch(/^Unknown argument 'image_base' \(did you mean 'imageBase'\?\)/);
+    });
+
+    it("infers the bytes_to_int width from the byte count", async () => {
+        const client = await connectedClient();
+        const value = await client.callTool({ name: "bytes_to_int", arguments: { bytes: "0x0 0x10 0x0 0x40 0x1 0x0 0x0 0x0", signed: false } });
+        expect(value.structuredContent).toMatchObject({ ok: true, width: 64, value: { hexadecimal: "0x140001000" }, bits: { hexadecimal: "0x0000000140001000" } });
+        expect((value.structuredContent as { bits: object }).bits).not.toHaveProperty("binary");
+        expect((await errorOf(client, "bytes_to_int", { bytes: "41 00 00", width: 32, signed: false })).code).toBe("BYTE_LENGTH_MISMATCH");
+    });
+
+    it("chains named evaluate steps and traces precedence on request", async () => {
+        const client = await connectedClient();
+        const steps = await client.callTool({ name: "evaluate", arguments: {
+            expression: { end: "addr + 5", target: "end + sext(disp, 32)" },
+            variables: { addr: "0x140001000", disp: "0xfffffff0" }
+        } });
+        expect(steps.structuredContent).toMatchObject({ ok: true, kind: "steps", results: {
+            end: { value: { hexadecimal: "0x140001005" } }, target: { value: { hexadecimal: "0x140000ff5" } }
+        } });
+        expect(await errorOf(client, "evaluate", { expression: { a: "1", b: "c + a" } }))
+            .toEqual({ code: "UNKNOWN_VARIABLE", message: "Step 'b': Variable 'c' is not defined" });
+        const traced = await client.callTool({ name: "evaluate", arguments: { expression: "1 + 2 * 3 << 1", trace: true } });
+        expect(traced.structuredContent).toMatchObject({
+            ok: true, value: { decimal: "14" }, parsed: "((1 + (2 * 3)) << 1)",
+            intermediates: [{ operation: "*", value: "6" }, { operation: "+", value: "7" }, { operation: "<<", value: "14" }]
+        });
+    });
+
+    it("applies the same exact input and expression rules across the registered tools", async () => {
+        const client = await connectedClient("all");
+        expect(await errorOf(client, "int_convert", { inputs: Number.MAX_SAFE_INTEGER + 1 }))
+            .toMatchObject({ code: "INVALID_ARGUMENTS", message: expect.stringContaining("outside the safe integer range") });
+        expect(await errorOf(client, "float_encode", { format: "f64", value: Number.MAX_SAFE_INTEGER + 1 }))
+            .toMatchObject({ code: "INVALID_ARGUMENTS", message: expect.stringContaining("outside the safe integer range") });
+        const zero = await client.callTool({ name: "float_encode", arguments: { format: "f32", value: "-0" } });
+        expect(zero.structuredContent).toMatchObject({ ok: true, bits: { hexadecimal: "0x80000000" } });
+        const alias = await client.callTool({ name: "calculate", arguments: { expression: { a: "1 + 2", b: "a + 1" } } });
+        expect(alias.structuredContent).toMatchObject({ ok: true, results: { b: { parsed: "(a + 1)", value: { decimal: "4" } } } });
+        const reserved = await errorOf(client, "evaluate", { expression: JSON.parse('{"__proto__":"1","a":"2"}') });
+        expect(reserved).toMatchObject({ code: "INVALID_ARGUMENTS", message: expect.stringContaining("cannot be reserved") });
+        const missing = await client.callTool({ name: "evaluate" });
+        expect(missing.structuredContent).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENTS", message: "expression: Required" } });
     });
 });
