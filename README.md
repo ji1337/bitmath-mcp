@@ -3,6 +3,10 @@
 </h1>
 
 <p align="center">
+  <a href="https://github.com/ji1337/math-mcp/actions/workflows/ci.yml"><img src="https://github.com/ji1337/math-mcp/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status for main"></a>
+</p>
+
+<p align="center">
   <a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp;
   <a href="#working-with-binary-data">Binary data</a> &nbsp;·&nbsp;
   <a href="#expressions">Expressions</a> &nbsp;·&nbsp;
