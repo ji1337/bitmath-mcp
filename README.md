@@ -69,6 +69,11 @@ args = ["D:/Projects/math-mcp/build/index.js"]
 
 To try the connection, ask your agent to use `integer_view` on `0xfffe` with a width of 16 bits. It should report **−2 signed** and **65534 unsigned**.
 
+> [!TIP]
+> Even when Math MCP is available, agents may perform calculations without calling it. For consistent use, include the following instruction in your prompt or add it to your project's `AGENTS.md` for future sessions.
+>
+> “Use Math MCP for all calculations and numeric conversions it supports, including intermediate steps.”
+
 ## Working with binary data
 
 Each JSON example below contains the **arguments** for the named tool. Get the original bytes, types, instruction boundaries and image base from your debugger, IDA database or file first. Math MCP performs calculations locally and has no connection to those sources.
