@@ -44,10 +44,12 @@ function compact(results: Record<string, ExpressionResult>, options: ExpressionO
     for (const [name, result] of Object.entries(results)) {
         values[name] = compactValue(result, radix);
         exact &&= result.exact;
-        if (result.warnings || result.parsed) {
+        if (result.warnings || result.parsed || result.informationLoss) {
             details[name] = {
                 ...(result.warnings ? { warnings: result.warnings } : {}),
                 ...(result.overflowed ? { overflowed: true } : {}),
+                ...(result.bitsDiscarded ? { bitsDiscarded: true } : {}),
+                ...(result.informationLoss ? { informationLoss: true } : {}),
                 ...("rounded" in result && result.rounded ? { rounded: true } : {}),
                 ...(result.parsed ? { parsed: result.parsed, intermediates: result.intermediates } : {})
             };

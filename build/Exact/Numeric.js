@@ -109,6 +109,14 @@ export function rawBits(value, width) {
     const limit = modulus(width);
     return ((value % limit) + limit) % limit;
 }
+// Report discarded one bits separately from arithmetic overflow. Rotations discard nothing.
+export function shiftDiscards(bits, count, direction, width) {
+    if (count === 0n)
+        return false;
+    if (direction === "right")
+        return ((bits >> count) << count) !== bits;
+    return width !== undefined && ((bits << count) >> BigInt(width)) !== 0n;
+}
 export function interpretBits(bits, width, signed) {
     const limit = modulus(width);
     if (bits < 0n || bits >= limit) {

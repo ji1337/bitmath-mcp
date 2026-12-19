@@ -5,6 +5,26 @@ import { bytesToInt, intToBytes } from "./IntegerBytes.js";
 import { fieldExtent, pointerConvert } from "./ReverseEngineering.js";
 
 describe("width, interpretation, and byte boundary semantics", () => {
+    it("applies identical operand bounds to variables and literals without narrowing counts or explicit cast inputs", () => {
+        const bits = { domain: "bitvector", width: 8, variables: { x: "0x100" } } as const;
+        for (const input of ["x", "0x100"]) {
+            expect(() => evaluateExpression(`abs(${input})`, bits)).toThrow("does not fit unsigned");
+            expect(evaluateExpression(`zext(${input}, 8)`, bits)).toMatchObject({ bitsDiscarded: true, value: { decimal: "0" } });
+        }
+        const signed = { domain: "fixed_width_integer", width: 8, signed: true } as const;
+        expect(evaluateExpression("-128", signed)).toMatchObject({ value: { decimal: "-128" } });
+        expect(() => evaluateExpression("abs(-129)", signed)).toThrow("does not fit signed");
+        expect(evaluateExpression("1 >> 256", signed)).toMatchObject({ value: { decimal: "0" }, informationLoss: true });
+    });
+    it("reports discarded one bits separately from overflow and rotations", () => {
+        const options = { domain: "fixed_width_integer", width: 8, signed: false } as const;
+        expect(evaluateExpression("0x80 << 1", options)).toMatchObject({ bitsDiscarded: true, informationLoss: true, overflowed: false });
+        expect(evaluateExpression("0x40 << 1", options)).not.toHaveProperty("informationLoss");
+        expect(evaluateExpression("ror(1, 1)", options)).not.toHaveProperty("bitsDiscarded");
+        expect(bitvectorCalculate("shift_left", "128", 8, undefined, 8)).toMatchObject({ bitsDiscarded: true });
+        expect(fixedWidthShift("-2", 8, true, 1, "arithmetic_right")).toMatchObject({ bitsDiscarded: false });
+        expect(fixedWidthShift("-3", 8, true, 1, "arithmetic_right")).toMatchObject({ bitsDiscarded: true });
+    });
     for (const width of [8, 16, 32, 64]) {
         it(`distinguishes logical and arithmetic shifts at ${width} bits`, () => {
             const highBit = 1n << BigInt(width - 1);

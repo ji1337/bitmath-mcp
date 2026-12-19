@@ -1,4 +1,4 @@
-import { fitValue, formatBits, formatInteger, gcd, interpretBits, modulus, NumericError, parseInteger, power, rawBits, requireInRange, requireResultSize, requireWidth, MAX_WIDTH } from "./Numeric.js";
+import { fitValue, formatBits, formatInteger, gcd, interpretBits, modulus, NumericError, parseInteger, power, rawBits, requireInRange, requireResultSize, requireWidth, shiftDiscards, MAX_WIDTH } from "./Numeric.js";
 import { compareFractions, formatDecimal, fraction, fractionArithmetic, parseDecimal, parseRational, rationalResult } from "./Scalars.js";
 // Python-style ranks: bitwise operators bind tighter than comparisons, so `x & 0xff == 0x41` means `(x & 0xff) == 0x41`.
 const precedence = { "||": 1, "&&": 2, "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3, "|": 4, "^": 5, "&": 6, "<<": 7, ">>": 7, ">>>": 7, "+": 8, "-": 8, "*": 9, "/": 9, "%": 9, "**": 10 };
@@ -164,6 +164,8 @@ class Evaluator {
     intermediates = [];
     warnings = new Set();
     overflowed = false;
+    bitsDiscarded = false;
+    informationLoss = false;
     constructor(options, bindings) {
         this.options = options;
         this.bindings = bindings;
@@ -178,6 +180,7 @@ class Evaluator {
         const lost = typeof input === "string" ? decimalKey(input) !== decimalKey(converted)
             : Number.isInteger(input) && !Number.isSafeInteger(input);
         if (lost) {
+            this.informationLoss = true;
             const source = variable === undefined ? "Literal" : `Variable '${variable}'`;
             const message = typeof input === "string" ? `${source}: binary64 converted ${input} to ${converted}`
                 : `${source}: unsafe JSON integer, original digits unavailable. Use integer text for exact input`;
@@ -231,7 +234,19 @@ class Evaluator {
         const raw = rawBits(bits, width);
         return { type: "integer", value: domain === "fixed_width_integer" ? interpretBits(raw, width, signed ?? false) : raw };
     }
-    evaluate(node, depth = 0) {
+    integerInput(value, parameter) {
+        const { domain, width, signed } = this.options;
+        if (!parameter && (domain === "fixed_width_integer" || domain === "bitvector")) {
+            requireInRange(value, width, domain === "fixed_width_integer" && !!signed);
+        }
+        return { type: "integer", value };
+    }
+    discard(operation) {
+        this.bitsDiscarded = true;
+        this.informationLoss = true;
+        this.warnings.add(`${operation} discarded nonzero bits`);
+    }
+    evaluate(node, depth = 0, parameter = false) {
         if (depth > 64)
             throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
         if (node.type === "literal") {
@@ -245,7 +260,7 @@ class Evaluator {
             }
             if (node.text.includes(".") || (!/^0[xXbBoO]/.test(node.text) && /[eE]/.test(node.text)))
                 throw new NumericError("TYPE_MISMATCH", "Decimal literals require number domain");
-            return { type: "integer", value: parseInteger(node.text) };
+            return this.integerInput(parseInteger(node.text), parameter);
         }
         if (node.type === "variable") {
             const binding = this.bindings?.get(node.text);
@@ -272,11 +287,13 @@ class Evaluator {
                 throw new NumericError("PRECISION_LOSS", `Variable '${node.text}' must be a safe JSON integer or exact integer text`);
             }
             const value = typeof input === "number" ? BigInt(input) : parseInteger(input);
-            if (this.options.domain !== "bigint")
-                requireInRange(value, this.options.width, this.options.domain === "fixed_width_integer" && (this.options.signed ?? false));
-            return { type: "integer", value };
+            return this.integerInput(value, parameter);
         }
         if (node.type === "unary") {
+            // Validate the signed literal as a whole so the minimum signed value remains representable.
+            if (node.op === "-" && node.child.type === "literal" && this.options.domain === "fixed_width_integer") {
+                return this.record("-", this.integerInput(-parseInteger(node.child.text), parameter));
+            }
             const child = this.evaluate(node.child, depth + 1);
             if (node.op === "!")
                 return this.record("!", { type: "boolean", value: !boolean(child) });
@@ -297,14 +314,21 @@ class Evaluator {
                 throw new NumericError("TYPE_MISMATCH", "Bitvector negation requires an explicit integer interpretation");
             return this.record("-", this.fit(-integer(child)));
         }
-        if (node.type === "call")
-            return this.call(node.name, node.args.map((arg) => this.evaluate(arg, depth + 1)));
+        if (node.type === "call") {
+            // Counts and explicit cast sources have their own bounds, independent of the destination width.
+            const args = node.args.map((arg, index) => {
+                const parameter = ["mask", "sext", "zext"].includes(node.name)
+                    || (index === 1 && ["rol", "ror", "lshr", "ashr"].includes(node.name));
+                return this.evaluate(arg, depth + 1, parameter);
+            });
+            return this.call(node.name, args);
+        }
         const left = this.evaluate(node.left, depth + 1), op = node.op;
         if (op === "&&" && !boolean(left))
             return this.record(op, { type: "boolean", value: false });
         if (op === "||" && boolean(left))
             return this.record(op, { type: "boolean", value: true });
-        const right = this.evaluate(node.right, depth + 1);
+        const right = this.evaluate(node.right, depth + 1, ["<<", ">>", ">>>"].includes(op));
         if (op === "&&" || op === "||")
             return this.record(op, { type: "boolean", value: op === "&&" ? boolean(left) && boolean(right) : boolean(left) || boolean(right) });
         if (["==", "!=", "<", "<=", ">", ">="].includes(op)) {
@@ -352,6 +376,9 @@ class Evaluator {
         }
         if (["<<", ">>", ">>>"].includes(op)) {
             const a = this.bits(left), shift = BigInt(count(right));
+            const width = this.options.domain === "bigint" ? undefined : this.options.width;
+            if (shiftDiscards(a, shift, op === "<<" ? "left" : "right", width))
+                this.discard(op);
             if (op === "<<")
                 return this.record(op, this.fromBits(a << shift));
             if (op === ">>>") {
@@ -419,7 +446,13 @@ class Evaluator {
             const bits = count(args[1]);
             if (bits < 1 || bits > MAX_WIDTH)
                 throw new NumericError("INVALID_WIDTH", `Cast width must be from 1 to ${MAX_WIDTH} bits`);
-            const low = rawBits(integer(args[0]), bits);
+            const input = integer(args[0]);
+            const low = rawBits(input, bits);
+            if (input !== low && input !== interpretBits(low, bits, true))
+                this.discard(name);
+            if (this.options.domain === "bitvector" && bits > this.options.width && rawBits(low, this.options.width) !== low) {
+                this.discard(name);
+            }
             return this.record(name, this.fit(name === "sext" ? interpretBits(low, bits, true) : low));
         }
         if (name === "mask") {
@@ -442,6 +475,8 @@ class Evaluator {
         const bits = this.options.domain === "bigint" ? requireInRange(integer(args[0]), bitWidth, false) : this.bits(args[0]);
         const shiftCount = count(args[1]);
         if (name === "ashr" || name === "lshr") {
+            if (shiftDiscards(bits, BigInt(shiftCount), "right"))
+                this.discard(name);
             const operand = name === "ashr" ? interpretBits(bits, bitWidth, true) : bits;
             return this.record(name, this.fromBits(operand >> BigInt(shiftCount)));
         }
@@ -481,6 +516,8 @@ function render(result, evaluator, ast, options) {
     const details = {
         ...(trace ? { parsed: show(ast), intermediates: evaluator.intermediates } : {}),
         ...(evaluator.overflowed ? { overflowed: true } : {}),
+        ...(evaluator.bitsDiscarded ? { bitsDiscarded: true } : {}),
+        ...(evaluator.informationLoss || evaluator.overflowed ? { informationLoss: true } : {}),
         ...(evaluator.warnings.size ? { warnings: [...evaluator.warnings] } : {})
     };
     if (result.type === "boolean")
@@ -538,6 +575,7 @@ export function evaluateExpression(expression, options, selected) {
     const bindings = new Map();
     const results = {};
     const warnings = [];
+    let hiddenLoss = false;
     for (const { name, expression: source } of steps) {
         if (!isStepName(name))
             throw new NumericError("INVALID_EXPRESSION", `Step name '${name}' must be an identifier and cannot be reserved`);
@@ -549,9 +587,11 @@ export function evaluateExpression(expression, options, selected) {
             bindings.set(name, value);
             if (!selected || selected.includes(name))
                 results[name] = render(value, evaluator, ast, options);
-            else
+            else {
+                hiddenLoss ||= evaluator.informationLoss || evaluator.overflowed;
                 for (const warning of evaluator.warnings)
                     warnings.push(`${name}: ${warning}`);
+            }
         }
         catch (cause) {
             if (cause instanceof NumericError)
@@ -563,5 +603,5 @@ export function evaluateExpression(expression, options, selected) {
         if (!bindings.has(name))
             throw new NumericError("INVALID_ARGUMENTS", `Unknown return step '${name}'`, { step: name });
     }
-    return { kind: "steps", results, ...(warnings.length ? { warnings } : {}) };
+    return { kind: "steps", results, ...(warnings.length ? { warnings } : {}), ...(hiddenLoss ? { informationLoss: true } : {}) };
 }

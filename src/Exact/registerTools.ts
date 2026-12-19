@@ -2,7 +2,7 @@ import { z } from "zod";
 import { bitvectorCalculate, bitvectorMask, fixedWidthCalculate, fixedWidthConvert, fixedWidthShift, integerCalculate } from "./Operations.js";
 import type { ToolAdder, Toolset } from "./Tool.js";
 import { alignAddress, fieldExtent, fileRva, indexedAddress, pointerConvert, relativeTarget, rvaVa } from "./ReverseEngineering.js";
-import { bytesToInt, bytesToIntArray, intToBytes, MAX_ARRAY_ELEMENTS } from "./IntegerBytes.js";
+import { bytesToInt, bytesToIntArray, integerView, intToBytes, MAX_ARRAY_ELEMENTS } from "./IntegerBytes.js";
 import { floatDecode, floatEncode } from "./FloatBits.js";
 import { isStepName, MAX_STEPS } from "./Expression.js";
 import { evaluateRequest, MAX_BATCH } from "./ExpressionRequest.js";
@@ -84,6 +84,17 @@ function registerIntegerTools(add: ToolAdder) {
         length: z.number().int().min(1).describe("Number of set bits")
     }, ({ width, start, length }) => bitvectorMask(width, start, length));
 
+    add("integer_view", "Interpret raw bits as signed, unsigned and both byte orders. Optionally compare independent representations using valid and checks.", {
+        bits: integer("Unsigned raw bit pattern, e.g. 0xff"),
+        width: bitWidth(),
+        expected: z.object({
+            signed: integer("Expected signed value").optional(),
+            unsigned: integer("Expected unsigned value").optional(),
+            bytes: byteString(BYTES).optional(),
+            endianness: z.enum(["little", "big"]).optional().describe("Required with expected bytes")
+        }).strict().optional()
+    }, ({ bits, width, expected }) => integerView(bits, width, expected));
+
     add("int_to_bytes", "Encode an integer as fixed-width bytes", {
         value: integer("Value; must fit the width"),
         width: bitWidth("Width in bits, divisible by 8"), signed: signedness(), endianness: byteOrder()
@@ -111,18 +122,24 @@ function registerIntegerTools(add: ToolAdder) {
 }
 
 function registerAddressTools(add: ToolAdder) {
+    const valueKind = () => z.enum(["virtual_address", "relative_virtual_address", "file_offset"]).optional()
+        .describe("Check the input value's declared kind against direction");
     add("rva_va", "Convert between RVA and virtual address using a supplied image base", {
         direction: z.enum(["rva_to_va", "va_to_rva"]),
         imageBase: integer("Image base"),
         value: integer("RVA or VA to convert"),
+        valueKind: valueKind(),
         addressWidth: defaultAddressWidth()
-    }, ({ direction, imageBase, value, addressWidth }) => rvaVa(direction, imageBase, value, addressWidth));
+    }, ({ direction, imageBase, value, addressWidth, valueKind }) => rvaVa(direction, imageBase, value, addressWidth, valueKind));
 
     add("relative_target", "Branch or RIP-relative target: instruction end address + signed displacement", {
         instructionEnd: integer("Address of the next instruction (instruction address + length)"),
-        displacement: integer("Signed displacement value, e.g. -16; decode raw bytes with bytes_to_int signed=true"),
+        displacement: integer("Signed value by default. For a raw pattern supply raw_bits and displacementWidth"),
+        displacementWidth: bitWidth("Width of the encoded displacement, independent of addressWidth").optional(),
+        displacementKind: z.enum(["signed_displacement", "raw_bits"]).optional(),
         addressWidth: defaultAddressWidth()
-    }, ({ instructionEnd, displacement, addressWidth }) => relativeTarget(instructionEnd, displacement, addressWidth));
+    }, ({ instructionEnd, displacement, addressWidth, displacementWidth, displacementKind }) =>
+        relativeTarget(instructionEnd, displacement, addressWidth, displacementWidth, displacementKind));
 
     add("indexed_address", "Element address: base + index * stride", {
         base: integer("Array base address"), index: integer("Element index"), stride: integer("Element size in bytes"),
@@ -132,10 +149,12 @@ function registerAddressTools(add: ToolAdder) {
     add("file_rva", "Convert between file offset and RVA inside one file-backed section (values from the section header)", {
         direction: z.enum(["file_offset_to_rva", "rva_to_file_offset"]),
         value: integer("File offset or RVA to convert"),
+        valueKind: valueKind(),
         sectionRva: integer("Section VirtualAddress"),
         sectionFileOffset: integer("Section PointerToRawData"),
         sectionRawSize: integer("Section SizeOfRawData")
-    }, ({ direction, value, sectionRva, sectionFileOffset, sectionRawSize }) => fileRva(direction, value, sectionRva, sectionFileOffset, sectionRawSize));
+    }, ({ direction, value, sectionRva, sectionFileOffset, sectionRawSize, valueKind }) =>
+        fileRva(direction, value, sectionRva, sectionFileOffset, sectionRawSize, valueKind));
 
     add("align_address", "Round an address up or down to a power-of-two alignment", {
         value: integer("Address"), alignment: integer("Power-of-two alignment, e.g. 0x1000"),
@@ -144,8 +163,10 @@ function registerAddressTools(add: ToolAdder) {
 
     add("field_extent", "End offset of a structure field, optionally checked against the structure size", {
         offset: integer("Field offset"), size: integer("Field size in bytes"),
-        structureSize: integer("Structure size in bytes").optional()
-    }, ({ offset, size, structureSize }) => fieldExtent(offset, size, structureSize));
+        structureSize: integer("Structure size in bytes").optional(),
+        alignment: integer("Required alignment of the field offset in bytes").optional(),
+        validate: z.boolean().optional().describe("Return valid and checks for failed constraints instead of throwing")
+    }, ({ offset, size, structureSize, alignment, validate }) => fieldExtent(offset, size, structureSize, alignment, validate));
 
     add("pointer_convert", "Convert a pointer between 16/32/64-bit widths; narrowing needs truncate", {
         value: integer("Pointer value"),

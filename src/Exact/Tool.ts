@@ -160,10 +160,12 @@ function replaceAt(target: unknown, path: readonly (string | number)[], value: u
     return copy;
 }
 
-// Validates arguments after repairing spelling differences that cannot change meaning: parameter names that
-// differ only in case or separators, and enum values that match one option that way or through an alias.
+// Validate canonical keys before schemas supply defaults, so strict calls can distinguish omitted inputs.
 export function parseArguments<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, keys: readonly string[], args: unknown): Output {
-    let input = canonicalKeys(args, keys);
+    return parseCanonical(schema, keys, canonicalKeys(args, keys));
+}
+
+function parseCanonical<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, keys: readonly string[], input: unknown): Output {
     let parsed = schema.safeParse(input);
     if (!parsed.success) {
         const repairs = parsed.error.issues.flatMap((issue) => {
@@ -179,18 +181,89 @@ export function parseArguments<Output>(schema: z.ZodType<Output, z.ZodTypeDef, u
     return parsed.data;
 }
 
+const strictFields: Record<string, readonly string[]> = {
+    rva_va: ["addressWidth", "valueKind"], file_rva: ["valueKind"],
+    relative_target: ["addressWidth", "displacementWidth", "displacementKind"],
+    indexed_address: ["addressWidth"], align_address: ["addressWidth"],
+    bytes_to_int: ["endianness"], bytes_to_int_array: ["endianness"], int_to_bytes: ["endianness"],
+    evaluate: ["domain"], calculate: ["domain"]
+};
+
+function evidenceSchema(name: string, toolset: Toolset) {
+    const source = () => z.string().trim().min(1).max(256);
+    const fields: ZodRawShape = {};
+    if (toolset === "address" || (toolset === "integer" && name !== "int_convert") || name === "evaluate" || name === "calculate") {
+        fields.source = z.union([source(), z.record(source())]).optional().describe("Caller-declared source or per-input labels, unverified");
+    }
+    if (strictFields[name]) {
+        fields.strict = z.boolean().optional().describe(`Require explicit ${strictFields[name].join(", ")}`);
+    }
+    return fields;
+}
+
+function evaluateWithEvidence(name: string, input: Record<string, unknown>, args: Record<string, unknown>, calculate: (args: Record<string, unknown>) => object) {
+    const { source, strict, ...operands } = args;
+    const missing = (strictFields[name] ?? []).filter(field => input[field] === undefined);
+    if (strict && missing.length) {
+        throw new NumericError("MISSING_FACTS", `Strict mode requires ${missing.join(", ")}`, { missing });
+    }
+    if (strict && operands.domain === "number") {
+        if (operands.precisionLoss !== undefined && operands.precisionLoss !== "error") {
+            throw new NumericError("INVALID_ARGUMENTS", "Strict number evaluation requires precisionLoss=error");
+        }
+        operands.precisionLoss = "error";
+    }
+    if (source && typeof source === "object") {
+        const labels = Object.keys(source);
+        if (!labels.length || labels.some(key => !Object.hasOwn(operands, key) || input[key] === undefined)) {
+            throw new NumericError("INVALID_ARGUMENTS", "Source labels must refer to supplied input names");
+        }
+    }
+    const result = calculate(operands);
+    const derived: Record<string, unknown> = {};
+    const defaults: Record<string, unknown> = {};
+    for (const field of missing) {
+        if (field === "valueKind" && "inputKind" in result) derived.valueKind = result.inputKind;
+        else if (field === "displacementKind") defaults.displacementKind = "signed_displacement";
+        else if (field !== "displacementWidth") defaults[field] = operands[field];
+    }
+    if (name === "bytes_to_int" && input.width === undefined && "width" in result) derived.width = result.width;
+    if (operands.domain === "decimal" && operands.precision !== undefined && input.rounding === undefined) defaults.rounding = "half_even";
+    const addressResult = "kind" in result && (result.kind === "address" || result.kind === "offset");
+    if (!addressResult && name !== "integer_view" && !strict && source === undefined && !missing.length && !Object.keys(derived).length && !Object.keys(defaults).length) return result;
+    return {
+        ...result,
+        ...(addressResult ? { exact: true } : {}),
+        inputValidation: {
+            typesChecked: true, sourceVerified: false,
+            ...(addressResult ? { rangesChecked: !missing.includes("displacementWidth") && (name !== "field_extent" || operands.structureSize !== undefined) } : {}),
+            ...(source !== undefined ? { declaredSource: source } : {}),
+            ...(strict ? { strict: true } : {}),
+            ...(Object.keys(defaults).length ? { defaults } : {}),
+            ...(Object.keys(derived).length ? { derived } : {}),
+            ...(missing.includes("displacementWidth") ? { unchecked: ["displacementWidth"] } : {})
+        }
+    };
+}
+
 // Returns a registration function per toolset; tools in disabled toolsets are skipped.
 export function toolsetRegistrar(server: McpServer, enabled: ReadonlySet<Toolset>) {
     return (toolset: Toolset): ToolAdder => (name, description, inputSchema, calculate, text) => {
         if (!enabled.has(toolset)) return;
         // strict() turns misspelled parameter names into errors instead of silently applying defaults.
-        const schema = z.object(inputSchema).strict(), keys = Object.keys(inputSchema);
+        const extra = evidenceSchema(name, toolset);
+        const schema = z.object({ ...inputSchema, ...extra }).strict(), keys = Object.keys(schema.shape);
         // The SDK validates with safeParseAsync and reports failures as unstructured text. Make that pass through,
         // then validate here with safeParse so argument errors share the {ok: false, error} shape of other errors.
         Object.assign(schema, { safeParseAsync: async (data: unknown) => ({ success: true, data }) });
         // The SDK's conditional callback type cannot be resolved for a generic Shape, so the callback is cast once here.
-        const callback = (async (args: unknown) => run(() =>
-            calculate(parseArguments(schema, keys, args ?? {}) as Parameters<typeof calculate>[0]), text)) as unknown as ToolCallback<typeof schema>;
+        const callback = (async (args: unknown) => run(() => {
+            const input = canonicalKeys(args ?? {}, keys) as Record<string, unknown>;
+            const parsed = parseCanonical(schema, keys, input);
+            if (!extra.source) return calculate(parsed as Parameters<typeof calculate>[0]);
+            return evaluateWithEvidence(name, input, parsed, operands =>
+                calculate(operands as Parameters<typeof calculate>[0])) as ReturnType<typeof calculate>;
+        }, text)) as unknown as ToolCallback<typeof schema>;
         server.registerTool(name, { description, inputSchema: schema, annotations }, callback);
     };
 }

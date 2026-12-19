@@ -1,7 +1,7 @@
 import {
     fitValue, formatBits, formatInteger, gcd, interpretBits, modulus,
     NumericError, parseInteger, power, rawBits, requireInRange, requireResultSize,
-    requireWidth, type OverflowPolicy
+    requireWidth, shiftDiscards, type OverflowPolicy
 } from "./Numeric.js";
 
 export type IntegerOperation = "add" | "subtract" | "multiply" | "divide_exact" | "divmod" | "modulo" | "power" | "gcd";
@@ -46,7 +46,8 @@ export function fixedWidthCalculate(operation: FixedOperation, leftText: string,
     const right = requireInRange(parseInteger(rightText), width, signed);
     const result = operation === "add" ? left + right : operation === "subtract" ? left - right : left * right;
     const fitted = fitValue(result, width, signed, overflow);
-    return { operation, ...fixedResult(fitted.value, width, signed, fitted.overflowed) };
+    return { operation, ...fixedResult(fitted.value, width, signed, fitted.overflowed),
+        ...(fitted.overflowed ? { informationLoss: true, overflow } : {}) };
 }
 
 export function fixedWidthConvert(
@@ -72,7 +73,8 @@ export function fixedWidthConvert(
         return { mode, ...fixedResult(extended, targetWidth, targetSigned, false) };
     }
     const fitted = fitValue(source, targetWidth, targetSigned, overflow);
-    return { mode, ...fixedResult(fitted.value, targetWidth, targetSigned, fitted.overflowed) };
+    return { mode, ...fixedResult(fitted.value, targetWidth, targetSigned, fitted.overflowed),
+        ...(fitted.overflowed ? { informationLoss: true, overflow } : {}) };
 }
 
 function bitvectorResult(value: bigint, width: number) {
@@ -114,7 +116,7 @@ export function bitvectorCalculate(
             throw new NumericError("INVALID_BIT_INDEX", "Bit index must be zero-based and within width");
         }
         const bit = 1n << BigInt(start);
-        if (operation === "test") return { operation, kind: "boolean", width, bitIndex: start, value: (value & bit) !== 0n };
+        if (operation === "test") return { operation, kind: "boolean", width, bitIndex: start, inputKinds: { start: "bit_index" }, value: (value & bit) !== 0n };
         result = operation === "set" ? value | bit : operation === "clear" ? value & ~bit : value ^ bit;
     } else if (["popcount", "leading_zeros", "trailing_zeros", "bit_length", "parity"].includes(operation)) {
         const binary = value.toString(2);
@@ -138,6 +140,10 @@ export function bitvectorCalculate(
             case "rotate_right": result = ((value >> rotation) | (value << (BigInt(width) - rotation))) & mask; break;
             default: throw new NumericError("INVALID_OPERATION", "Unsupported bitvector operation");
         }
+        if (operation === "shift_left" || operation === "shift_right" || operation === "arithmetic_shift_right") {
+            const lost = shiftDiscards(value, shift, operation === "shift_left" ? "left" : "right", width);
+            return { operation, ...bitvectorResult(result, width), bitsDiscarded: lost, informationLoss: lost };
+        }
     }
     return { operation, ...bitvectorResult(result, width) };
 }
@@ -148,7 +154,7 @@ export function bitvectorMask(width: number, start: number, length: number) {
         throw new NumericError("INVALID_SLICE", "Mask needs a valid zero-based start and positive length within width");
     }
     const value = (modulus(length) - 1n) << BigInt(start);
-    return { operation: "mask", start, length, ...bitvectorResult(value, width) };
+    return { operation: "mask", valueKind: "bit_mask", start, length, ...bitvectorResult(value, width) };
 }
 
 export function fixedWidthShift(valueText: string, width: number, signed: boolean, count: number, mode: "logical_right" | "arithmetic_right") {
@@ -161,5 +167,7 @@ export function fixedWidthShift(valueText: string, width: number, signed: boolea
     const shifted = mode === "arithmetic_right"
         ? rawBits(interpretBits(bits, width, true) >> BigInt(count), width)
         : bits >> BigInt(count);
-    return { operation: mode, ...fixedResult(interpretBits(shifted, width, signed), width, signed, false) };
+    const lost = shiftDiscards(bits, BigInt(count), "right");
+    return { operation: mode, ...fixedResult(interpretBits(shifted, width, signed), width, signed, false),
+        bitsDiscarded: lost, informationLoss: lost };
 }

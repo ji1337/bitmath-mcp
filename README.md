@@ -94,6 +94,7 @@ Exact integer inputs accept safe JSON integers (magnitude at most `2^53 - 1`) an
 | `fixed_width_shift` | Distinguish logical from arithmetic right shift; arithmetic mode requires a signed fixed-width integer |
 | `int_to_bytes` | Exact integer to bytes with explicit width, signedness, and endianness |
 | `bytes_to_int` | Bytes to exact integer. Width defaults to the input byte count in bits. An explicit width checks the byte count. |
+| `integer_view` | Interpret unsigned `bits` at a given `width` as signed and unsigned integers. Byte-aligned widths also show both byte orders. Compare optional `expected` values with `valid` and `checks`. |
 | `bytes_to_int_array` | Consecutive equal-width integers (jump tables, vtables, offset arrays), up to 1024 elements |
 | `float_encode`, `float_decode` | IEEE 754 `f16`, `bf16`, `f32`, `f64` bits to and from decimal; encoding rounds to nearest even and reports `rounded` |
 
@@ -165,16 +166,24 @@ Matrix and vector dimensions are explicit and limited to 32. Matrix inversion/so
 
 ### Reverse-Engineering Calculations
 
-These tools only transform values supplied in the request. Use an IDA MCP to retrieve binary/database facts before calling Math MCP; Math MCP does not query IDA or infer missing addresses, sections, or types.
+Supply observed facts from the binary or database. Where exposed, `source` accepts a label or a map of input names to labels. Math MCP echoes these declarations with `sourceVerified: false`. Check `inputValidation` for defaulted, derived and unchecked inputs. `exact` describes arithmetic. `valid` reports whether supplied constraints passed.
+
+Use `strict: true` to require explicit address widths, location kinds on VA/RVA/file conversions, byte order on byte conversions and a domain on expressions. Strict `number` expressions reject input digit loss. Single-value byte decoding can derive the width from the byte count. Missing facts return `MISSING_FACTS` with a `missing` list.
+
+```json
+{"bits":"0xfffe","width":16,"expected":{"signed":-2,"bytes":"fe ff","endianness":"little"}}
+```
+
+The example above calls `integer_view`. Shifts flag discarded one bits separately from overflow. Check `informationLoss` and warnings for truncation, wrap, saturation or rounding, including compact per-item `details`.
 
 | Tool | Supplied facts and result |
 |------|---------------------------|
 | `rva_va` | Image base, RVA or VA, and address width |
-| `relative_target` | End address of instruction and signed mathematical displacement |
+| `relative_target` | Instruction end and displacement. Strict calls require `addressWidth`, `displacementWidth` and `displacementKind` (`signed_displacement` or `raw_bits`). Raw bits always require a width. |
 | `indexed_address` | Base, index, stride, and address width |
 | `file_rva` | File-backed section RVA, file offset, raw size, and value |
 | `align_address` | Value, power-of-two alignment, direction, and address width |
-| `field_extent` | Field offset, size, and optional enclosing structure size |
+| `field_extent` | Field offset and size in bytes. Pass `validate: true` with `structureSize` or `alignment` to report all constraint failures together. |
 | `pointer_convert` | Source/target pointer width with explicit `error` or `truncate` narrowing policy |
 
 ### Arithmetic Operations

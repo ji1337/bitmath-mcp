@@ -95,7 +95,8 @@ export function formatDecimal(value, precision, rounding = "half_even") {
     const negative = coefficient < 0n ? "-" : "";
     const digits = (coefficient < 0n ? -coefficient : coefficient).toString().padStart(places + 1, "0");
     const text = places === 0 ? `${negative}${digits}` : `${negative}${digits.slice(0, -places)}.${digits.slice(-places)}`;
-    return { kind: "decimal", exact: !rounded, value: text, precision: places, rounding, rounded, ...(rounded ? { warnings: ["Rounded rational to requested decimal places"] } : {}) };
+    return { kind: "decimal", exact: !rounded, value: text, precision: places, rounding, rounded,
+        ...(rounded ? { informationLoss: true, warnings: ["Rounded rational to requested decimal places"] } : {}) };
 }
 export function decimalCalculate(operation, leftText, rightText, precision, rounding = "half_even") {
     const a = parseDecimal(leftText), b = parseDecimal(rightText);

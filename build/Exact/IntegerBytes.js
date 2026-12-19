@@ -64,6 +64,41 @@ export function bytesToInt(bytesText, width, signed, endianness) {
     return describeValue(decode(bytes, width, signed, endianness), width, signed, endianness, bytes);
 }
 export const MAX_ARRAY_ELEMENTS = 1024;
+// The input is always a raw pattern. Comparisons never truncate the supplied reference values.
+export function integerView(bitsText, width, expected) {
+    const bits = requireInRange(parseInteger(bitsText), width, false);
+    const signed = interpretBits(bits, width, true);
+    const checks = [];
+    if (expected?.signed !== undefined)
+        checks.push({ name: "signed", passed: signed === parseInteger(expected.signed) });
+    if (expected?.unsigned !== undefined)
+        checks.push({ name: "unsigned", passed: bits === parseInteger(expected.unsigned) });
+    if (expected?.bytes !== undefined) {
+        if (!expected.endianness)
+            throw new NumericError("INVALID_ARGUMENTS", "Supply expected.endianness with expected.bytes");
+        requireByteWidth(width);
+        const bytes = parseByteText(expected.bytes);
+        const correctLength = bytes.length === width / 8;
+        checks.push({ name: "byte_length", passed: correctLength });
+        if (correctLength)
+            checks.push({ name: "bytes", passed: decode(bytes, width, false, expected.endianness) === bits });
+    }
+    else if (expected?.endianness !== undefined) {
+        throw new NumericError("INVALID_ARGUMENTS", "expected.endianness requires expected.bytes");
+    }
+    if (expected && !checks.length)
+        throw new NumericError("INVALID_ARGUMENTS", "Supply an expected representation to compare");
+    const bytes = width % 8 === 0 ? {
+        littleEndian: intToBytes(bitsText, width, false, "little").bytes,
+        bigEndian: intToBytes(bitsText, width, false, "big").bytes
+    } : undefined;
+    return {
+        kind: "bitvector", valueKind: "raw_bits", exact: true, width, bits: formatBits(bits, width),
+        interpretations: { signed: signed.toString(), unsigned: bits.toString() },
+        ...(bytes ? { bytes } : {}),
+        ...(checks.length ? { valid: checks.every(check => check.passed), checks } : {})
+    };
+}
 // Decodes consecutive equal-width elements, e.g. a jump table or vtable read with one get_bytes call.
 export function bytesToIntArray(bytesText, width, signed, endianness) {
     requireByteWidth(width);
@@ -78,5 +113,5 @@ export function bytesToIntArray(bytesText, width, signed, endianness) {
     for (let offset = 0; offset < bytes.length; offset += size) {
         values.push(formatInteger(decode(bytes.slice(offset, offset + size), width, signed, endianness)));
     }
-    return { kind: "fixed_width_integer_array", width, signed, endianness, count: values.length, values };
+    return { kind: "fixed_width_integer_array", width, signed, endianness, count: values.length, countKind: "element_count", values };
 }

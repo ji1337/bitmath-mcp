@@ -106,7 +106,7 @@ export function floatEncode(format, valueText) {
         throw new NumericError("OVERFLOW", `Value exceeds the largest finite ${format}; pass 'inf' to encode infinity`);
     const rounded = encoded.rounded || parsed.tiny === true;
     return { operation: "encode", input: valueText, rounded, ...describe(format, parsed.negative, encoded.field, encoded.fraction),
-        ...(rounded ? { warnings: [encoded.field === 0n && encoded.fraction === 0n ? `Underflowed to zero in ${format}` : `Rounded to nearest ${format} (ties to even)`] } : {}) };
+        ...(rounded ? { informationLoss: true, warnings: [encoded.field === 0n && encoded.fraction === 0n ? `Underflowed to zero in ${format}` : `Rounded to nearest ${format} (ties to even)`] } : {}) };
 }
 export function floatDecode(format, bitsText) {
     const { exponentBits, fractionBits } = LAYOUTS[format], total = 1 + exponentBits + fractionBits;

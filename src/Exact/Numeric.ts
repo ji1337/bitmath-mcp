@@ -1,6 +1,6 @@
 export class NumericError extends Error {
     constructor(public readonly code: string, message: string, public readonly details: {
-        step?: string; index?: number; position?: number; token?: string; operator?: string; variable?: string;
+        step?: string; index?: number; position?: number; token?: string; operator?: string; variable?: string; missing?: string[];
     } = {}) {
         super(message);
         this.name = "NumericError";
@@ -115,6 +115,13 @@ export function requireInRange(value: bigint, width: number, signed: boolean): b
 export function rawBits(value: bigint, width: number): bigint {
     const limit = modulus(width);
     return ((value % limit) + limit) % limit;
+}
+
+// Report discarded one bits separately from arithmetic overflow. Rotations discard nothing.
+export function shiftDiscards(bits: bigint, count: bigint, direction: "left" | "right", width?: number): boolean {
+    if (count === 0n) return false;
+    if (direction === "right") return ((bits >> count) << count) !== bits;
+    return width !== undefined && ((bits << count) >> BigInt(width)) !== 0n;
 }
 
 export function interpretBits(bits: bigint, width: number, signed: boolean): bigint {

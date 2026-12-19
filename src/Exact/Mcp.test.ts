@@ -78,6 +78,60 @@ describe("MCP exact tools", () => {
         expect(error.structuredContent).toMatchObject({ ok: false, error: { code: "OVERFLOW" } });
     });
 
+    it("separates raw patterns, signed values and caller declarations in strict address calls", async () => {
+        const client = await connectedClient("address");
+        const input = { instructionEnd: "0x1010", displacement: "0xfffffff0", strict: true };
+        expect(await errorOf(client, "relative_target", input)).toMatchObject({
+            code: "MISSING_FACTS", missing: ["addressWidth", "displacementWidth", "displacementKind"]
+        });
+        const encoded = { ...input, address_width: 64, displacementWidth: 32, displacementKind: "raw_bits" };
+        const target = await client.callTool({ name: "relative_target", arguments: { ...encoded, source: { displacement: "test data" } } });
+        expect(target.structuredContent).toMatchObject({
+            ok: true, valueKind: "virtual_address", value: { hexadecimal: "0x1000" }, displacement: { decimal: "-16" },
+            inputValidation: { strict: true, sourceVerified: false, declaredSource: { displacement: "test data" } }
+        });
+        expect(await errorOf(client, "relative_target", { ...encoded, displacementKind: "signed_displacement" }))
+            .toMatchObject({ code: "OUT_OF_RANGE" });
+        expect(await errorOf(client, "rva_va", { value: 10, valueKind: "file_offset", imageBase: 0, direction: "rva_to_va" }))
+            .toMatchObject({ code: "TYPE_MISMATCH" });
+        const legacy = await client.callTool({ name: "relative_target", arguments: { instructionEnd: 16, displacement: -1 } });
+        expect(legacy.structuredContent).toMatchObject({ inputValidation: {
+            defaults: { addressWidth: 64, displacementKind: "signed_displacement" }, unchecked: ["displacementWidth"], rangesChecked: false
+        } });
+    });
+
+    it("checks facts and byte representations without treating a mismatch as a tool failure", async () => {
+        const client = await connectedClient();
+        const args = { bytes: "fe ff", signed: true, strict: true };
+        expect(await errorOf(client, "bytes_to_int", args)).toMatchObject({ code: "MISSING_FACTS", missing: ["endianness"] });
+        const decoded = await client.callTool({ name: "bytes_to_int", arguments: { ...args, endianness: "little" } });
+        expect(decoded.structuredContent).toMatchObject({ value: { decimal: "-2" }, inputValidation: { derived: { width: 16 } } });
+        const view = await client.callTool({ name: "integer_view", arguments: {
+            bits: "0xfffe", width: 16, expected: { signed: -2, unsigned: 65534, bytes: "ff fe", endianness: "little" }
+        } });
+        expect(view.structuredContent).toMatchObject({
+            ok: true, valid: false, interpretations: { signed: "-2", unsigned: "65534" },
+            bytes: { littleEndian: "fe ff", bigEndian: "ff fe" },
+            checks: expect.arrayContaining([{ name: "bytes", passed: false }, { name: "signed", passed: true }])
+        });
+        const field = await client.callTool({ name: "field_extent", arguments: {
+            offset: 3, size: 5, structureSize: 7, alignment: 2, validate: true
+        } });
+        expect(field.structuredContent).toMatchObject({ ok: true, valid: false,
+            checks: [{ name: "bounds", passed: false }, { name: "alignment", passed: false }] });
+    });
+
+    it("honors strict expression inputs and retains loss flags in compact output", async () => {
+        const client = await connectedClient("expression");
+        expect(await errorOf(client, "evaluate", { strict: true, expression: "1" })).toMatchObject({ missing: ["domain"] });
+        expect(await errorOf(client, "evaluate", { strict: true, domain: "number", expression: "9007199254740993" }))
+            .toMatchObject({ code: "INPUT_PRECISION_LOSS" });
+        const result = await client.callTool({ name: "evaluate", arguments: {
+            strict: true, domain: "bitvector", width: 8, expression: "x >> 1", forEach: { x: [2, 3] }, format: "compact"
+        } });
+        expect(result.structuredContent).toMatchObject({ values: ["1", "1"], details: { 1: { bitsDiscarded: true, informationLoss: true } } });
+    });
+
     it("keeps legacy plain-text results and marks every tool read-only", async () => {
         const client = await connectedClient("all");
         const { tools } = await client.listTools();
@@ -152,7 +206,7 @@ describe("MCP exact tools", () => {
         expect(badEnum.message).toMatch(/^operation: 'shift' is not valid \(did you mean 'shift_left' or 'shift_right'\?\); expected one of and, or, xor, /);
         expect(await errorOf(client, "bytes_to_int", { bytes: "41 00", width: 16, signed: false, endian: "big" })).toEqual({
             code: "INVALID_ARGUMENTS",
-            message: "Unknown argument 'endian' (did you mean 'endianness'?); valid arguments: bytes, width, signed, endianness"
+            message: "Unknown argument 'endian' (did you mean 'endianness'?); valid arguments: bytes, width, signed, endianness, source, strict"
         });
         expect((await errorOf(client, "bigint_calculate", { operation: "add", left: 2 ** 60, right: "1" })).message)
             .toBe("left: JSON number 1152921504606847000 is outside the safe integer range; pass it as a string to preserve its digits");
@@ -169,7 +223,8 @@ describe("MCP exact tools", () => {
         const va = await client.callTool({ name: "rva_va", arguments: { direction: "rva_to_va", imageBase: "0x140000000", value: 0x1234 } });
         expect(va.structuredContent).toMatchObject({ ok: true, addressWidth: 64, value: { hexadecimal: "0x140001234" } });
         const address = await client.callTool({ name: "evaluate", arguments: { expression: "base + idx * 8", variables: { base: 4096, idx: 3 } } });
-        expect(address.structuredContent).toEqual({ ok: true, kind: "bigint", exact: true, value: expect.objectContaining({ decimal: "4120" }) });
+        expect(address.structuredContent).toEqual({ ok: true, kind: "bigint", exact: true, value: expect.objectContaining({ decimal: "4120" }),
+            inputValidation: { typesChecked: true, sourceVerified: false, defaults: { domain: "bigint" } } });
         expect((await errorOf(client, "evaluate", { expression: "x + 1", variables: { x: 1.5 } })).code).toBe("PRECISION_LOSS");
     });
 
@@ -221,7 +276,7 @@ describe("MCP exact tools", () => {
         const call = await client.callTool({ name: "evaluate", arguments: args });
         expect(call.structuredContent).toEqual({
             ok: true, kind: "steps", domain: "fixed_width_integer", width: 8, signed: false, overflow: "wrap",
-            exact: true, results: { a: "0x1" }, warnings: ["z: Intermediate overflow handled with wrap"]
+            exact: true, results: { a: "0x1" }, informationLoss: true, warnings: ["z: Intermediate overflow handled with wrap"]
         });
         expect(await errorOf(client, "evaluate", { ...args, expression: "1" })).toMatchObject({ code: "INVALID_ARGUMENTS" });
         expect(await errorOf(client, "evaluate", { steps: [args.steps[0], args.steps[0]] })).toMatchObject({ step: "z" });
