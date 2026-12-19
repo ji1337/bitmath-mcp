@@ -254,12 +254,14 @@ function registerApproximateTools(add: ToolAdder) {
         sample: z.boolean().default(false).describe("Use the sample (n - 1) divisor")
     }, ({ operation, values, other, quantile, sample }) => statisticsCalculate(operation, values, other, quantile, sample));
 
-    const complex = () => z.tuple([approximate(), approximate()]).describe("[real, imaginary]");
+    // A fixed-length array rather than z.tuple: some model gateways reject the tuple form of
+    // JSON Schema `items` ([{...}, {...}]) outright, while `minItems`/`maxItems` is accepted everywhere.
+    const complex = () => z.array(approximate()).length(2).describe("[real, imaginary]");
     add("complex_calculate", "Binary64 complex arithmetic, polar parts, real powers, n-th roots (degree <= 32), exp/log/sin/cos", {
         operation: z.enum(["add", "subtract", "multiply", "divide", "magnitude", "argument", "conjugate", "power", "roots", "exp", "log", "sin", "cos"]),
         left: complex(), right: complex().optional(),
         exponent: approximate("Real exponent for power, or root degree for roots").optional()
-    }, ({ operation, left, right, exponent }) => complexCalculate(operation, left, right, exponent));
+    }, ({ operation, left, right, exponent }) => complexCalculate(operation, left as [number, number], right as [number, number] | undefined, exponent));
 
     const vector = () => z.array(approximate()).min(1).max(32);
     const matrix = () => z.array(vector()).min(1).max(32).describe("Rows of a matrix, at most 32x32");

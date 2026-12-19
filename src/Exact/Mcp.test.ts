@@ -51,6 +51,9 @@ describe("MCP exact tools", () => {
         const names = all.map((tool) => tool.name);
         for (const name of LEGACY) expect(names).toContain(name);
         expect(JSON.stringify(all)).not.toContain("$ref");
+        const pair = { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2 };
+        expect(all.find(tool => tool.name === "complex_calculate")?.inputSchema.properties)
+            .toMatchObject({ left: pair, right: pair });
         const address = (await (await connectedClient("address")).listTools()).tools.map((tool) => tool.name);
         expect(address).toEqual(["rva_va", "relative_target", "indexed_address", "file_rva", "align_address", "field_extent", "pointer_convert"]);
         expect(() => createServer({ toolsets: "integer,bogus" })).toThrow("Unknown toolset bogus");
