@@ -1,10 +1,11 @@
 import { fitValue, formatBits, formatInteger, gcd, interpretBits, modulus, NumericError, parseInteger, power, rawBits, requireInRange, requireResultSize, requireWidth, MAX_WIDTH } from "./Numeric.js";
+import { compareFractions, formatDecimal, fraction, fractionArithmetic, parseDecimal, parseRational, rationalResult } from "./Scalars.js";
 // Python-style ranks: bitwise operators bind tighter than comparisons, so `x & 0xff == 0x41` means `(x & 0xff) == 0x41`.
 const precedence = { "||": 1, "&&": 2, "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3, "|": 4, "^": 5, "&": 6, "<<": 7, ">>": 7, ">>>": 7, "+": 8, "-": 8, "*": 9, "/": 9, "%": 9, "**": 10 };
 const POWER_RANK = precedence["**"];
 const NUMBER_TEXT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const IDENTIFIER = /^[A-Za-z_][A-Za-z_0-9]*$/;
-const MAX_STEPS = 64;
+export const MAX_STEPS = 64;
 export function isStepName(name) {
     return IDENTIFIER.test(name) && name !== "true" && name !== "false" && name !== "__proto__";
 }
@@ -30,7 +31,7 @@ function lex(expression) {
         const op = source.match(/^(?:>>>|<<|>>|\*\*|==|!=|<=|>=|&&|\|\||[+\-*/%&|^~!<>(),])/);
         const match = number ?? name ?? op;
         if (!match)
-            throw new NumericError("INVALID_EXPRESSION", `Unexpected character at offset ${i}`);
+            throw new NumericError("INVALID_EXPRESSION", `Unexpected character at offset ${i}`, { position: i, token: expression[i] });
         tokens.push({ type: number ? "number" : name ? "name" : "op", text: match[0], offset: i });
         if (tokens.length > 256)
             throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression has too many tokens");
@@ -40,8 +41,9 @@ function lex(expression) {
     return tokens;
 }
 // Locates a token so the caller can fix the expression without guessing where parsing stopped.
-function where(token) {
-    return token.type === "end" ? "at end of expression" : `'${token.text}' at offset ${token.offset}`;
+function expected(what, token) {
+    const where = token.type === "end" ? "at end of expression" : `'${token.text}' at offset ${token.offset}`;
+    return new NumericError("INVALID_EXPRESSION", `Expected ${what}, found ${where}`, { position: token.offset, token: token.text });
 }
 class Parser {
     tokens;
@@ -53,7 +55,7 @@ class Parser {
     take(text) {
         const token = this.tokens[this.index];
         if (token.type === "end" || (text !== undefined && token.text !== text)) {
-            throw new NumericError("INVALID_EXPRESSION", `Expected ${text === undefined ? "a value" : `'${text}'`}, found ${where(token)}`);
+            throw expected(text === undefined ? "a value" : `'${text}'`, token);
         }
         this.index++;
         return token;
@@ -61,7 +63,7 @@ class Parser {
     parse() {
         const result = this.expression(0, 0);
         if (this.peek().type !== "end")
-            throw new NumericError("INVALID_EXPRESSION", `Expected an operator, found ${where(this.peek())}`);
+            throw expected("an operator", this.peek());
         return result;
     }
     expression(minPrecedence, depth) {
@@ -106,7 +108,7 @@ class Parser {
             this.take(")");
             return { type: "call", name: token.text, args };
         }
-        throw new NumericError("INVALID_EXPRESSION", `Expected a value, found ${where(token)}`);
+        throw expected("a value", token);
     }
 }
 function integer(value) { if (value.type !== "integer")
@@ -126,16 +128,76 @@ function count(value) {
         throw new NumericError("INVALID_SHIFT", "Count must be from 0 to 8192");
     return Number(n);
 }
+// Compare significant decimal digits without expanding exponents or treating "0.10" and "0.1" as different.
+function decimalKey(text) {
+    const [mantissa, exponent = "0"] = text.toLowerCase().split("e");
+    const [whole, decimals = ""] = mantissa.replace(/^[+-]/, "").split(".");
+    const digits = (whole + decimals).replace(/^0+/, "");
+    if (!digits)
+        return "0";
+    const significant = digits.replace(/0+$/, "");
+    const scale = Number(exponent) - decimals.length + digits.length - significant.length;
+    return (text.startsWith("-") ? "-" : "") + significant + "e" + scale;
+}
+function scalar(value) {
+    return { type: "fraction", value };
+}
+function scalarOperation(op, a, b) {
+    switch (op) {
+        case "+": return scalar(fractionArithmetic("add", a, b));
+        case "-": return scalar(fractionArithmetic("subtract", a, b));
+        case "*": return scalar(fractionArithmetic("multiply", a, b));
+        case "/": return scalar(fractionArithmetic("divide", a, b));
+        case "**": {
+            if (b.denominator !== 1n)
+                throw new NumericError("INVALID_EXPONENT", "Exact powers require an integer exponent");
+            const n = b.numerator;
+            return n < 0n ? scalar(fraction(power(a.denominator, -n), power(a.numerator, -n)))
+                : scalar(fraction(power(a.numerator, n), power(a.denominator, n)));
+        }
+        default: throw new NumericError("TYPE_MISMATCH", `Operator '${op}' requires integer operands`, { operator: op });
+    }
+}
 class Evaluator {
     options;
+    bindings;
     intermediates = [];
+    warnings = new Set();
     overflowed = false;
-    constructor(options) {
+    constructor(options, bindings) {
         this.options = options;
+        this.bindings = bindings;
+    }
+    numberInput(input, variable) {
+        const value = Number(input);
+        const result = finite(value);
+        if (this.options.precisionLoss === "allow")
+            return result;
+        // Text can be compared with the actual integer stored in the double. JSON numbers have already been parsed.
+        const converted = Number.isInteger(value) ? BigInt(value).toString() : String(value);
+        const lost = typeof input === "string" ? decimalKey(input) !== decimalKey(converted)
+            : Number.isInteger(input) && !Number.isSafeInteger(input);
+        if (lost) {
+            const source = variable === undefined ? "Literal" : `Variable '${variable}'`;
+            const message = typeof input === "string" ? `${source}: binary64 converted ${input} to ${converted}`
+                : `${source}: unsafe JSON integer, original digits unavailable. Use integer text for exact input`;
+            if (this.options.precisionLoss === "error")
+                throw new NumericError("INPUT_PRECISION_LOSS", message, { variable });
+            this.warnings.add(message);
+        }
+        return result;
+    }
+    scalarInput(input) {
+        if (typeof input === "number" && Number.isInteger(input) && !Number.isSafeInteger(input)) {
+            throw new NumericError("PRECISION_LOSS", "Supply large exact values as text");
+        }
+        return scalar(this.options.domain === "decimal" ? parseDecimal(String(input)) : parseRational(String(input)));
     }
     record(operation, result) {
         if (this.options.trace && this.intermediates.length < 32) {
-            this.intermediates.push({ operation, value: result.type === "integer" ? result.value.toString() : result.value });
+            const value = result.type === "fraction" ? `${result.value.numerator}/${result.value.denominator}`
+                : result.type === "integer" ? result.value.toString() : result.value;
+            this.intermediates.push({ operation, value });
         }
         return result;
     }
@@ -173,30 +235,38 @@ class Evaluator {
         if (depth > 64)
             throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
         if (node.type === "literal") {
+            if (this.options.domain === "decimal" || this.options.domain === "rational") {
+                return this.scalarInput(node.text.replaceAll("_", ""));
+            }
             if (this.options.domain === "number") {
                 if (/^0[xXbBoO]/.test(node.text))
                     throw new NumericError("TYPE_MISMATCH", "Prefixed literals require an exact integer domain");
-                return finite(Number(node.text.replaceAll("_", "")));
+                return this.numberInput(node.text.replaceAll("_", ""));
             }
             if (node.text.includes(".") || (!/^0[xXbBoO]/.test(node.text) && /[eE]/.test(node.text)))
                 throw new NumericError("TYPE_MISMATCH", "Decimal literals require number domain");
             return { type: "integer", value: parseInteger(node.text) };
         }
         if (node.type === "variable") {
+            const binding = this.bindings?.get(node.text);
+            if (binding)
+                return binding;
             if (node.text === "true" || node.text === "false")
                 return { type: "boolean", value: node.text === "true" };
             if (!Object.prototype.hasOwnProperty.call(this.options.variables ?? {}, node.text)) {
                 if (this.options.domain === "number" && Object.prototype.hasOwnProperty.call(CONSTANTS, node.text))
                     return { type: "number", value: CONSTANTS[node.text] };
-                throw new NumericError("UNKNOWN_VARIABLE", `Variable '${node.text}' is not defined`);
+                throw new NumericError("UNKNOWN_VARIABLE", `Variable '${node.text}' is not defined`, { variable: node.text });
             }
             const input = this.options.variables[node.text];
             if (typeof input === "boolean")
                 return { type: "boolean", value: input };
+            if (this.options.domain === "decimal" || this.options.domain === "rational")
+                return this.scalarInput(input);
             if (this.options.domain === "number") {
                 if (typeof input === "string" && !NUMBER_TEXT.test(input.trim()))
                     throw new NumericError("INVALID_NUMBER", `Variable '${node.text}' is not decimal number text`);
-                return finite(typeof input === "number" ? input : Number(input));
+                return this.numberInput(typeof input === "string" ? input.trim() : input, node.text);
             }
             if (typeof input === "number" && !Number.isSafeInteger(input)) {
                 throw new NumericError("PRECISION_LOSS", `Variable '${node.text}' must be a safe JSON integer or exact integer text`);
@@ -210,6 +280,10 @@ class Evaluator {
             const child = this.evaluate(node.child, depth + 1);
             if (node.op === "!")
                 return this.record("!", { type: "boolean", value: !boolean(child) });
+            if (child.type === "fraction" && (node.op === "+" || node.op === "-")) {
+                const { numerator, denominator } = child.value;
+                return this.record(node.op, scalar({ numerator: node.op === "-" ? -numerator : numerator, denominator }));
+            }
             if (this.options.domain === "number") {
                 if (node.op === "~")
                     throw new NumericError("TYPE_MISMATCH", "Bitwise operators require an exact integer domain");
@@ -240,8 +314,13 @@ class Evaluator {
                 this.bits(left);
                 this.bits(right);
             }
-            const a = left.value, b = right.value;
+            const fractions = left.type === "fraction" && right.type === "fraction";
+            const a = fractions ? compareFractions(left.value, right.value) : left.value;
+            const b = fractions ? 0 : right.value;
             return this.record(op, { type: "boolean", value: op === "==" ? a === b : op === "!=" ? a !== b : op === "<" ? a < b : op === "<=" ? a <= b : op === ">" ? a > b : a >= b });
+        }
+        if (left.type === "fraction" && right.type === "fraction") {
+            return this.record(op, scalarOperation(op, left.value, right.value));
         }
         if (this.options.domain === "number") {
             const a = number(left), b = number(right);
@@ -262,7 +341,7 @@ class Evaluator {
             if ((op === "/" || op === "%") && b === 0n)
                 throw new NumericError("DIVIDE_BY_ZERO", "Divisor must not be zero");
             if (op === "/" && a % b !== 0n)
-                throw new NumericError("NON_INTEGRAL_QUOTIENT", "'/' requires an exact quotient; div(a, b) truncates toward zero");
+                throw new NumericError("NON_INTEGRAL_QUOTIENT", "'/' requires an exact quotient; div(a, b) truncates toward zero", { operator: op });
             if (op === "**")
                 return this.record(op, this.fit(power(a, b)));
             return this.record(op, this.fit(op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "/" ? a / b : a % b));
@@ -298,6 +377,10 @@ class Evaluator {
             return this.record(name, finite(NUMBER_FUNCTIONS[name](...args.map(number))));
         }
         if (name === "min" || name === "max") {
+            if (args[0].type === "fraction" && args[1].type === "fraction") {
+                const order = compareFractions(args[0].value, args[1].value);
+                return this.record(name, (name === "min" ? order <= 0 : order >= 0) ? args[0] : args[1]);
+            }
             if (args[0].type !== args[1].type || args[0].type === "boolean")
                 throw new NumericError("TYPE_MISMATCH", "Operands must have matching numeric types");
             if (this.options.domain === "fixed_width_integer" || this.options.domain === "bitvector") {
@@ -307,6 +390,10 @@ class Evaluator {
             const a = args[0].type === "number" ? number(args[0]) : integer(args[0]);
             const b = args[0].type === "number" ? number(args[1]) : integer(args[1]);
             return this.record(name, name === "min" ? (a <= b ? args[0] : args[1]) : (a >= b ? args[0] : args[1]));
+        }
+        if (name === "abs" && args[0].type === "fraction") {
+            const { numerator, denominator } = args[0].value;
+            return this.record(name, scalar({ numerator: numerator < 0n ? -numerator : numerator, denominator }));
         }
         if (name === "abs")
             return this.record(name, this.options.domain === "number" ? finite(Math.abs(number(args[0]))) : this.fit(integer(args[0]) < 0n ? -integer(args[0]) : integer(args[0])));
@@ -368,12 +455,18 @@ function show(node) {
     if (node.type === "literal" || node.type === "variable")
         return node.text;
     if (node.type === "unary")
-        return `${node.op}${node.child.type === "binary" ? `(${show(node.child)})` : show(node.child)}`;
+        return `(${node.op}${show(node.child)})`;
     if (node.type === "call")
         return `${node.name}(${node.args.map(show).join(", ")})`;
     return `(${show(node.left)} ${node.op} ${show(node.right)})`;
 }
 function validateOptions(options) {
+    if (options.domain !== "decimal" && (options.precision !== undefined || options.rounding !== undefined)) {
+        throw new NumericError("INVALID_ARGUMENTS", "precision and rounding require the decimal domain");
+    }
+    if (options.domain !== "number" && options.precisionLoss !== undefined) {
+        throw new NumericError("INVALID_ARGUMENTS", "precisionLoss applies only to the number domain");
+    }
     if (options.width !== undefined)
         requireWidth(options.width);
     if (options.domain === "fixed_width_integer" || options.domain === "bitvector") {
@@ -383,54 +476,92 @@ function validateOptions(options) {
     if (options.domain === "fixed_width_integer" && options.signed === undefined)
         throw new NumericError("INVALID_SIGNEDNESS", "Domain fixed_width_integer requires signed");
 }
-// Validates options and parses once; the returned function re-evaluates the AST with optional replacement variables.
+function render(result, evaluator, ast, options) {
+    const { domain, width, signed, trace = false } = options;
+    const details = {
+        ...(trace ? { parsed: show(ast), intermediates: evaluator.intermediates } : {}),
+        ...(evaluator.overflowed ? { overflowed: true } : {}),
+        ...(evaluator.warnings.size ? { warnings: [...evaluator.warnings] } : {})
+    };
+    if (result.type === "boolean")
+        return { kind: "boolean", exact: domain !== "number", value: result.value, ...details };
+    if (result.type === "number")
+        return { kind: "number", exact: false, precision: "binary64", value: result.value, ...details };
+    if (result.type === "fraction") {
+        if (domain === "decimal")
+            return { ...formatDecimal(result.value, options.precision, options.rounding), ...details };
+        const rational = rationalResult(result.value);
+        return { ...rational, value: rational.text, ...details };
+    }
+    return {
+        kind: domain, exact: true,
+        ...(domain === "bigint" ? {} : { width, ...(domain === "fixed_width_integer" ? { signed, overflowed: evaluator.overflowed } : {}) }),
+        value: formatInteger(result.value),
+        ...(width === undefined || domain === "bigint" ? {} : { bits: formatBits(rawBits(result.value, width), width) }),
+        ...details
+    };
+}
+// Steps bind the original value. Only returned decimal values are rounded.
+function evaluateAst(ast, options, bindings) {
+    const evaluator = new Evaluator(options, bindings);
+    const value = evaluator.evaluate(ast);
+    if (value.type === "integer") {
+        if (options.domain === "bigint")
+            requireResultSize(value.value);
+        else
+            requireInRange(value.value, options.width, options.domain === "fixed_width_integer" && !!options.signed);
+    }
+    if (evaluator.overflowed)
+        evaluator.warnings.add(`Intermediate overflow handled with ${options.overflow ?? "error"}`);
+    return { value, evaluator };
+}
 export function compileExpression(expression, options) {
     validateOptions(options);
     const ast = new Parser(lex(expression)).parse();
-    const { domain, width, signed, overflow = "error", trace = false } = options;
     return (variables = options.variables) => {
-        const evaluator = new Evaluator({ ...options, variables }), result = evaluator.evaluate(ast);
-        const details = trace ? { parsed: show(ast), intermediates: evaluator.intermediates } : {};
-        const overflowDetails = evaluator.overflowed ? { overflowed: true, warnings: [`Intermediate overflow handled with ${overflow}`] } : {};
-        if (result.type === "boolean")
-            return { kind: "boolean", exact: domain !== "number", value: result.value, ...details, ...overflowDetails };
-        if (result.type === "number")
-            return { kind: "number", exact: false, precision: "binary64", value: result.value, ...details };
-        const value = domain === "bigint" ? requireResultSize(result.value) : requireInRange(result.value, width, domain === "fixed_width_integer" && signed);
-        return {
-            kind: domain, exact: true,
-            ...(domain === "bigint" ? {} : { width, ...(domain === "fixed_width_integer" ? { signed, overflowed: evaluator.overflowed } : {}) }),
-            value: formatInteger(value),
-            ...(width === undefined || domain === "bigint" ? {} : { bits: formatBits(rawBits(value, width), width) }),
-            ...details,
-            ...overflowDetails
-        };
+        const { value, evaluator } = evaluateAst(ast, { ...options, variables });
+        return render(value, evaluator, ast, options);
     };
 }
-// Evaluates named steps in order; each result is bound as a variable for the steps after it.
-function evaluateSteps(steps, options) {
-    const names = Object.keys(steps);
-    if (names.length === 0)
+export function evaluateExpression(expression, options, selected) {
+    if (typeof expression === "string") {
+        if (selected)
+            throw new NumericError("INVALID_ARGUMENTS", "return requires named steps");
+        return compileExpression(expression, options)();
+    }
+    validateOptions(options);
+    const steps = Array.isArray(expression) ? expression : Object.entries(expression).map(([name, expression]) => ({ name, expression }));
+    if (!steps.length)
         throw new NumericError("INVALID_EXPRESSION", "Supply at least one named expression");
-    if (names.length > MAX_STEPS)
+    if (steps.length > MAX_STEPS)
         throw new NumericError("EXPRESSION_TOO_COMPLEX", `At most ${MAX_STEPS} named expressions`);
-    const variables = { ...options.variables }, results = {};
-    for (const name of names) {
+    const bindings = new Map();
+    const results = {};
+    const warnings = [];
+    for (const { name, expression: source } of steps) {
         if (!isStepName(name))
             throw new NumericError("INVALID_EXPRESSION", `Step name '${name}' must be an identifier and cannot be reserved`);
+        if (bindings.has(name))
+            throw new NumericError("INVALID_ARGUMENTS", `Duplicate step '${name}'`, { step: name });
         try {
-            const result = compileExpression(steps[name], { ...options, variables })();
-            results[name] = result;
-            variables[name] = typeof result.value === "object" ? result.value.decimal : result.value;
+            const ast = new Parser(lex(source)).parse();
+            const { value, evaluator } = evaluateAst(ast, options, bindings);
+            bindings.set(name, value);
+            if (!selected || selected.includes(name))
+                results[name] = render(value, evaluator, ast, options);
+            else
+                for (const warning of evaluator.warnings)
+                    warnings.push(`${name}: ${warning}`);
         }
         catch (cause) {
             if (cause instanceof NumericError)
-                throw new NumericError(cause.code, `Step '${name}': ${cause.message}`);
+                throw new NumericError(cause.code, `Step '${name}': ${cause.message}`, { ...cause.details, step: name });
             throw cause;
         }
     }
-    return { kind: "steps", results };
-}
-export function evaluateExpression(expression, options) {
-    return typeof expression === "string" ? compileExpression(expression, options)() : evaluateSteps(expression, options);
+    for (const name of selected ?? []) {
+        if (!bindings.has(name))
+            throw new NumericError("INVALID_ARGUMENTS", `Unknown return step '${name}'`, { step: name });
+    }
+    return { kind: "steps", results, ...(warnings.length ? { warnings } : {}) };
 }

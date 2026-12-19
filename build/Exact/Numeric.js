@@ -1,8 +1,10 @@
 export class NumericError extends Error {
     code;
-    constructor(code, message) {
+    details;
+    constructor(code, message, details = {}) {
         super(message);
         this.code = code;
+        this.details = details;
         this.name = "NumericError";
     }
 }

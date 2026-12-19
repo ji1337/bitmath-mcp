@@ -1,11 +1,11 @@
 import { formatInteger, gcd, NumericError, parseInteger, requireResultSize } from "./Numeric.js";
 
 export type RoundingMode = "half_even" | "half_up" | "toward_zero" | "floor" | "ceiling";
-type Fraction = { numerator: bigint; denominator: bigint };
+export type Fraction = { numerator: bigint; denominator: bigint };
 // Optional exponent so JSON numbers such as 1e-7 (whose shortest text uses one) are accepted.
 const DECIMAL = /^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
 
-function fraction(numerator: bigint, denominator: bigint): Fraction {
+export function fraction(numerator: bigint, denominator: bigint): Fraction {
     if (denominator === 0n) throw new NumericError("DIVIDE_BY_ZERO", "Denominator must not be zero");
     if (denominator < 0n) { numerator = -numerator; denominator = -denominator; }
     const divisor = gcd(numerator, denominator);
@@ -23,20 +23,32 @@ export function parseRational(input: string): Fraction {
     const coefficient = BigInt(match[2] + (match[3] ?? "")) * (match[1] === "-" ? -1n : 1n);
     return scale >= 0 ? fraction(coefficient, 10n ** BigInt(scale)) : fraction(coefficient * 10n ** BigInt(-scale), 1n);
 }
-function rationalResult(value: Fraction) {
+export function parseDecimal(input: string): Fraction {
+    if (!DECIMAL.test(input.trim())) throw new NumericError("INVALID_DECIMAL", "Decimal operands must use base-10 notation");
+    return parseRational(input);
+}
+
+export function rationalResult(value: Fraction) {
     return { kind: "rational", exact: true, numerator: formatInteger(value.numerator), denominator: formatInteger(value.denominator), text: `${value.numerator}/${value.denominator}` };
 }
-export function rationalCalculate(operation: "add" | "subtract" | "multiply" | "divide" | "compare", leftText: string, rightText: string) {
-    const a = parseRational(leftText), b = parseRational(rightText);
-    if (operation === "compare") {
-        const left = a.numerator * b.denominator, right = b.numerator * a.denominator;
-        return { kind: "rational", operation, exact: true, comparison: left < right ? -1 : left > right ? 1 : 0 };
-    }
-    const value = operation === "add" ? fraction(a.numerator * b.denominator + b.numerator * a.denominator, a.denominator * b.denominator)
+export function fractionArithmetic(operation: "add" | "subtract" | "multiply" | "divide", a: Fraction, b: Fraction): Fraction {
+    return operation === "add" ? fraction(a.numerator * b.denominator + b.numerator * a.denominator, a.denominator * b.denominator)
         : operation === "subtract" ? fraction(a.numerator * b.denominator - b.numerator * a.denominator, a.denominator * b.denominator)
         : operation === "multiply" ? fraction(a.numerator * b.numerator, a.denominator * b.denominator)
         : fraction(a.numerator * b.denominator, a.denominator * b.numerator);
-    return { operation, ...rationalResult(value) };
+}
+
+export function compareFractions(a: Fraction, b: Fraction) {
+    const left = a.numerator * b.denominator, right = b.numerator * a.denominator;
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
+export function rationalCalculate(operation: "add" | "subtract" | "multiply" | "divide" | "compare", leftText: string, rightText: string) {
+    const a = parseRational(leftText), b = parseRational(rightText);
+    if (operation === "compare") {
+        return { kind: "rational", operation, exact: true, comparison: compareFractions(a, b) };
+    }
+    return { operation, ...rationalResult(fractionArithmetic(operation, a, b)) };
 }
 
 function terminatingPlaces(denominator: bigint): number | undefined {
@@ -59,7 +71,9 @@ function roundedQuotient(numerator: bigint, denominator: bigint, mode: RoundingM
     return { coefficient: negative ? -quotient : quotient, rounded: remainder !== 0n };
 }
 export function rationalToDecimal(valueText: string, precision?: number, rounding: RoundingMode = "half_even") {
-    const value = parseRational(valueText);
+    return formatDecimal(parseRational(valueText), precision, rounding);
+}
+export function formatDecimal(value: Fraction, precision?: number, rounding: RoundingMode = "half_even") {
     const exactPlaces = terminatingPlaces(value.denominator);
     if (precision === undefined && exactPlaces === undefined) throw new NumericError("NON_TERMINATING_DECIMAL", "Repeating decimal requires explicit precision and rounding");
     const places = precision ?? exactPlaces!;
@@ -73,8 +87,9 @@ export function rationalToDecimal(valueText: string, precision?: number, roundin
     return { kind: "decimal", exact: !rounded, value: text, precision: places, rounding, rounded, ...(rounded ? { warnings: ["Rounded rational to requested decimal places"] } : {}) };
 }
 export function decimalCalculate(operation: "add" | "subtract" | "multiply" | "divide" | "compare", leftText: string, rightText: string, precision?: number, rounding: RoundingMode = "half_even") {
-    if (!DECIMAL.test(leftText.trim()) || !DECIMAL.test(rightText.trim())) throw new NumericError("INVALID_DECIMAL", "Decimal operands must use base-10 notation");
-    const result = rationalCalculate(operation, leftText, rightText);
-    if (operation === "compare") return { kind: "decimal", operation, exact: true, comparison: result.comparison };
-    return { operation, ...rationalToDecimal((result as { text: string }).text, precision, rounding) };
+    const a = parseDecimal(leftText), b = parseDecimal(rightText);
+    if (operation === "compare") {
+        return { kind: "decimal", operation, exact: true, comparison: compareFractions(a, b) };
+    }
+    return { operation, ...formatDecimal(fractionArithmetic(operation, a, b), precision, rounding) };
 }

@@ -20,13 +20,7 @@ import { parseToolsets, toolsetRegistrar } from "./Exact/Tool.js";
 import { requireSafeBinary64 } from "./Exact/Numeric.js";
 // Resolves from both src/ (tests) and build/ (runtime) to the package root.
 const { version } = createRequire(import.meta.url)("../package.json");
-const INSTRUCTIONS = [
-    "Exact math for reverse engineering. Integers may be text (decimal, 0x, 0b, 0o, '_' separators) or safe JSON integers (magnitude at most 2^53 - 1).",
-    "evaluate handles most address and bit math in one call, e.g. {\"expression\": \"base + idx * 8 + 0x10\", \"variables\": {...}}; pass {name: expression, ...} to chain dependent steps in one call.",
-    "Facts come from the caller: read bytes, image bases, and section headers with IDA MCP first. bytes_to_int and bytes_to_int_array accept IDA get_bytes output ('0x41 0x0') as is; float_decode takes a raw integer bit pattern.",
-    "Exact tools never round or truncate silently: overflow, narrowing, and repeating decimals need an explicit policy. Approximate tools return exact: false.",
-    "Failures return {ok: false, error: {code, message}}; fix the named argument and retry."
-].join(" ");
+const INSTRUCTIONS = "Use text for exact decimals and large integers (decimal, 0x, 0b, 0o). Supply source facts and explicit widths. Check exact, warnings and error.code.";
 const binary64Input = () => z.number().finite().refine((value) => !Number.isInteger(value) || Number.isSafeInteger(value), "Unsafe integer: pass exact integer text to bigint_calculate");
 const numberList = (purpose) => ({ numbers: z.array(binary64Input()).min(1).describe(`Array of numbers to ${purpose}`) });
 const oneNumber = (description) => ({ number: binary64Input().describe(description) });

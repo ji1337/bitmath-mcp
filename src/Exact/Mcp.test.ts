@@ -201,12 +201,43 @@ describe("MCP exact tools", () => {
             end: { value: { hexadecimal: "0x140001005" } }, target: { value: { hexadecimal: "0x140000ff5" } }
         } });
         expect(await errorOf(client, "evaluate", { expression: { a: "1", b: "c + a" } }))
-            .toEqual({ code: "UNKNOWN_VARIABLE", message: "Step 'b': Variable 'c' is not defined" });
+            .toEqual({ code: "UNKNOWN_VARIABLE", message: "Step 'b': Variable 'c' is not defined", step: "b", variable: "c" });
         const traced = await client.callTool({ name: "evaluate", arguments: { expression: "1 + 2 * 3 << 1", trace: true } });
         expect(traced.structuredContent).toMatchObject({
             ok: true, value: { decimal: "14" }, parsed: "((1 + (2 * 3)) << 1)",
             intermediates: [{ operation: "*", value: "6" }, { operation: "+", value: "7" }, { operation: "<<", value: "14" }]
         });
+    });
+
+    it("selects ordered steps and retains hidden overflow and parse diagnostics", async () => {
+        const client = await connectedClient("expression");
+        const args = {
+            steps: [{ name: "z", expression: "255 + 1" }, { name: "a", expression: "z + 1" }],
+            domain: "fixed_width_integer", width: 8, signed: false, overflow: "wrap", return: ["a"], format: "compact", radix: "hex"
+        };
+        const call = await client.callTool({ name: "evaluate", arguments: args });
+        expect(call.structuredContent).toEqual({
+            ok: true, kind: "steps", domain: "fixed_width_integer", width: 8, signed: false, overflow: "wrap",
+            exact: true, results: { a: "0x1" }, warnings: ["z: Intermediate overflow handled with wrap"]
+        });
+        expect(await errorOf(client, "evaluate", { ...args, expression: "1" })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        expect(await errorOf(client, "evaluate", { steps: [args.steps[0], args.steps[0]] })).toMatchObject({ step: "z" });
+        expect(await errorOf(client, "evaluate", { expression: { row: "x + * 2" } }))
+            .toMatchObject({ code: "INVALID_EXPRESSION", step: "row", token: "*", position: 4 });
+    });
+    it("maps formulas over bounded ranges and lists, identifying the failing item", async () => {
+        const client = await connectedClient("expression");
+        const args = { expression: "i * 2", format: "compact", forEach: { i: { start: 5, stop: 0, step: -2 } } };
+        const call = await client.callTool({ name: "evaluate", arguments: args });
+        expect(call.structuredContent).toMatchObject({ kind: "batch", values: ["10", "6", "2"] });
+        const decimal = await client.callTool({ name: "evaluate", arguments: {
+            domain: "decimal", expression: "i/3", precision: 2, format: "compact", forEach: { i: [1, 3] }
+        } });
+        expect(decimal.structuredContent).toMatchObject({ exact: false, values: ["0.33", "1.00"], details: { 0: { rounded: true } } });
+        expect(await errorOf(client, "evaluate", { expression: "6/i", forEach: { i: ["2", "0"] } }))
+            .toMatchObject({ code: "DIVIDE_BY_ZERO", index: 1 });
+        expect(await errorOf(client, "evaluate", { ...args, forEach: { i: { start: 0, stop: 257 } } }))
+            .toMatchObject({ code: "INVALID_ARGUMENTS" });
     });
 
     it("applies the same exact input and expression rules across the registered tools", async () => {

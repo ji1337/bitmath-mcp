@@ -105,7 +105,9 @@ For `bytes_to_int` and `bytes_to_int_array`, pass bytes in memory order. Accepte
 
 ### Typed Expressions and Scalar Mathematics
 
-`evaluate` parses a restricted expression grammar. Supply `expression`, optional named `variables`, and a `domain` chosen from `bigint` (default), `fixed_width_integer`, `bitvector`, or `number`. The two width-bound domains require `width`, and `fixed_width_integer` also requires `signed`. Expressions are limited to 4096 characters, 256 tokens, and 64 nesting levels.
+`evaluate` accepts a formula or named steps with optional `variables`. Choose `bigint` (default), `fixed_width_integer`, `bitvector`, `rational`, `decimal`, or `number`. The two width-bound domains require `width`, and `fixed_width_integer` also requires `signed`. Expressions are limited to 4096 characters, 256 tokens, and 64 nesting levels.
+
+`rational` and `decimal` keep exact fractions through all steps. They support arithmetic, integer powers, comparisons, `abs`, `min`, and `max`. Use text for exact decimal inputs. Returned repeating decimals require `precision` (decimal places). Only displayed results use `rounding` (default `half_even`). For `number`, `precisionLoss` controls warnings about lost input digits and unsafe JSON integers (`warn`, `error`, or `allow`). Binary64 arithmetic remains approximate.
 
 Supported operators include `+ - * / % **`, comparisons, `&& || !`, `& | ^ ~`, `<< >> >>>`, and parentheses. `**` is power and `^` is XOR. Bitwise operators bind tighter than comparisons, so `x & 0xff == 0x41` means `(x & 0xff) == 0x41`. In fixed-width signed expressions `>>` is arithmetic and `>>>` is logical. In bitvector expressions `>>` is logical.
 
@@ -113,7 +115,15 @@ Integer `/` requires an exact quotient. Use `div(a, b)` for truncation toward ze
 
 Integer functions include `gcd`, `mask`, `popcount`, `bit_length`, and the casts `sext(x, bits)` and `zext(x, bits)`, which take the low `bits` bits before extending. The functions `rol`, `ror`, `ashr`, and `lshr` require `width`; in `bigint` their operands must be unsigned bit patterns of that width. The approximate `number` domain includes `sqrt`, `cbrt`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `hypot`, `floor`, `ceil`, `round`, `trunc`, `pi`, and `e`.
 
-Pass an object of up to 64 named steps to evaluate several dependent expressions in one call. Steps run in order and each result becomes a variable for the following steps. Read results under `results.<name>`. `trace: true` adds `parsed` and up to 32 intermediate operations for each expression. The `calculate` alias in `legacy` enables tracing by default.
+Pass up to 64 dependent formulas as an `expression` map or a `steps` array of `{"name":"x","expression":"1/3"}` entries. Prefer the array when a client may reorder keys. Use `return` to select named results. `trace: true` adds `parsed` and up to 32 intermediate operations per expression. The legacy `calculate` alias enables tracing by default.
+
+For a single formula, `forEach` binds one variable to a list or a range of up to 256 inputs. Ranges exclude `stop` and default to step 1. Errors identify the step, zero-based item index or token position when available.
+
+```json
+{"expression":"13 + i * 75","forEach":{"i":{"start":0,"stop":5}},"format":"compact"}
+```
+
+`format: "compact"` shares metadata across named `results` or batch `values`. Check `details` for per-item warnings and traces. Compact integer `radix` accepts `decimal`, `hex` or `binary` and preserves the mathematical sign. Use standard output for padded raw bits.
 
 ```json
 {

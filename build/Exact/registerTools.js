@@ -3,7 +3,8 @@ import { bitvectorCalculate, bitvectorMask, fixedWidthCalculate, fixedWidthConve
 import { alignAddress, fieldExtent, fileRva, indexedAddress, pointerConvert, relativeTarget, rvaVa } from "./ReverseEngineering.js";
 import { bytesToInt, bytesToIntArray, intToBytes, MAX_ARRAY_ELEMENTS } from "./IntegerBytes.js";
 import { floatDecode, floatEncode } from "./FloatBits.js";
-import { evaluateExpression, isStepName } from "./Expression.js";
+import { isStepName, MAX_STEPS } from "./Expression.js";
+import { evaluateRequest, MAX_BATCH } from "./ExpressionRequest.js";
 import { decimalCalculate, rationalCalculate, rationalToDecimal } from "./Scalars.js";
 import { boundedFactor, combinatorial, eulerPhi, extendedGcdCalculate, modularCalculate, primalityTest } from "./NumberTheory.js";
 import { statisticsCalculate } from "./StatisticsPlus.js";
@@ -134,22 +135,35 @@ export function registerExpressionTool(add, name) {
         "In integer domains '/' must divide exactly (div(a, b) truncates toward zero) and '%' takes the dividend's sign, as in C.",
         "Functions: abs min max gcd div sext(x, bits) zext(x, bits) mask(start, length) popcount bit_length; with a width: rol ror ashr lshr (x, count).",
         "The number domain adds sqrt cbrt exp log log2 log10 sin cos tan asin acos atan atan2 hypot floor ceil round trunc and the constants pi, e.",
-        "Pass {name: expression, ...} to chain steps: each result becomes a variable for later steps."
+        "Use expression or steps. Each step binds its exact or binary64 result before output rounding."
     ].join(" ");
     const expressionText = () => z.string().min(1).max(4096);
-    const stepName = z.string().refine(isStepName, "Step name must be an identifier and cannot be reserved");
+    const stepName = () => z.string().refine(isStepName, "Step name must be an identifier and cannot be reserved");
+    const input = () => z.union([z.string(), z.number().finite(), z.boolean()]);
+    const endpoint = () => z.number().int().safe();
     add(name, description, {
-        expression: z.union([expressionText(), z.record(stepName, expressionText())])
-            .describe("Expression text, or {name: expression, ...} evaluated in order, e.g. {\"end\": \"addr + 5\", \"target\": \"end + sext(disp, 32)\"}"),
-        domain: z.enum(["bigint", "fixed_width_integer", "bitvector", "number"]).default("bigint")
-            .describe("bigint: exact unbounded (default); fixed_width_integer: needs width and signed; bitvector: raw bits, needs width; number: approximate binary64"),
-        variables: z.record(z.union([z.string(), z.number(), z.boolean()])).optional()
-            .describe("Named inputs; exact domains take integer text or safe JSON integers"),
+        expression: z.union([expressionText(), z.record(stepName(), expressionText())]).optional()
+            .describe("Formula or ordered {name: formula} map"),
+        steps: z.array(z.object({ name: stepName(), expression: expressionText() }).strict()).min(1).max(MAX_STEPS).optional()
+            .describe("Ordered alternative to expression, with unique step names"),
+        return: z.array(stepName()).min(1).max(MAX_STEPS).optional().describe("Only return these named steps"),
+        forEach: z.record(stepName(), z.union([
+            z.array(input()).min(1).max(MAX_BATCH),
+            z.object({ start: endpoint(), stop: endpoint(), step: endpoint().optional() }).strict()
+        ])).optional().describe("One variable for a single formula, e.g. {i:[1,2]} or {i:{start:0,stop:8}}. Stop excluded, max 256"),
+        format: z.enum(["standard", "compact"]).optional().describe("Compact shares metadata across results"),
+        radix: z.enum(["decimal", "hex", "binary"]).optional().describe("Compact integer output only"),
+        domain: z.enum(["bigint", "fixed_width_integer", "bitvector", "number", "decimal", "rational"]).default("bigint")
+            .describe("Exact bigint by default. Fixed integers and bits need width. Decimal and rational use exact fractions. Number uses binary64"),
+        variables: z.record(input()).optional().describe("Named inputs. Use text for large integers and exact decimals"),
+        precision: decimalPlaces(),
+        rounding: roundingMode().optional(),
+        precisionLoss: z.enum(["warn", "error", "allow"]).optional().describe("Number input digit loss, default warn"),
         width: bitWidth().optional(),
         signed: z.boolean().optional().describe("Required for fixed_width_integer"),
         overflow: overflowPolicy(),
         trace: z.boolean().default(name === "calculate").describe("Also return the fully parenthesized parse and intermediate values")
-    }, ({ expression, domain, variables, width, signed, overflow, trace }) => evaluateExpression(expression, { domain, variables, width, signed, overflow, trace }));
+    }, evaluateRequest);
 }
 function registerScalarTools(add) {
     add("rational_calculate", "Exact fraction arithmetic and comparison; results are reduced", {

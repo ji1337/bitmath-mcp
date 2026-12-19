@@ -2,6 +2,30 @@ import { describe, expect, it } from "vitest";
 import { evaluateExpression } from "./Expression.js";
 
 describe("typed expression evaluation", () => {
+    it("preserves unary operands in a traced power", () => {
+        const traced = evaluateExpression("(-2) ** 2", { domain: "bigint", trace: true });
+        expect(traced).toMatchObject({ parsed: "((-2) ** 2)", value: { decimal: "4" } });
+        if (!("parsed" in traced) || !traced.parsed) throw new Error("Missing trace");
+        expect(evaluateExpression(traced.parsed, { domain: "bigint" })).toMatchObject({ value: { decimal: "4" } });
+    });
+    it("identifies binary64 input loss without flagging equivalent decimal spellings or computed values", () => {
+        const options = { domain: "number", variables: { x: "9007199254740993" } } as const;
+        expect(evaluateExpression("x > 0", options)).toMatchObject({ warnings: [expect.stringContaining("9007199254740992")] });
+        expect(() => evaluateExpression("9007199254740993", { domain: "number", precisionLoss: "error" })).toThrow("binary64");
+        expect(evaluateExpression("x", { ...options, precisionLoss: "allow" })).not.toHaveProperty("warnings");
+        expect(evaluateExpression({ a: "2 ** 60", b: "a + 0.10e1" }, { domain: "number", precisionLoss: "error" }))
+            .toMatchObject({ results: { b: { exact: false } } });
+    });
+    it("keeps fractions exact through comparisons, powers and decimal display rounding", () => {
+        expect(evaluateExpression({ a: "1/3 + 1/7", b: "max(a, 0.1) > 1/3", c: "2 ** -3" }, { domain: "rational" }))
+            .toMatchObject({ results: { a: { value: "10/21" }, b: { value: true }, c: { value: "1/8" } } });
+        const steps = { a: "1/3", b: "a*3" };
+        expect(evaluateExpression(steps, { domain: "decimal", precision: 2 }))
+            .toMatchObject({ results: { a: { value: "0.33", rounded: true }, b: { value: "1.00", exact: true } } });
+        expect(evaluateExpression(steps, { domain: "decimal" }, ["b"])).toMatchObject({ results: { b: { value: "1" } } });
+        expect(() => evaluateExpression("1/3", { domain: "decimal" })).toThrow("Repeating decimal");
+        expect(() => evaluateExpression("1 | 2", { domain: "rational" })).toThrow("integer operands");
+    });
     it("evaluates precedence and large exact integer variables", () => {
         expect(evaluateExpression("(base + index * stride + field_offset) & mask", {
             domain: "bigint",

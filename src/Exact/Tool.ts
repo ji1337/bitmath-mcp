@@ -24,7 +24,7 @@ export function parseToolsets(text: string | undefined): Set<Toolset> {
 
 export function errorDetail(cause: unknown) {
     return cause instanceof NumericError
-        ? { code: cause.code, message: cause.message }
+        ? { code: cause.code, message: cause.message, ...cause.details }
         : { code: "INTERNAL_ERROR", message: cause instanceof Error ? cause.message : String(cause) };
 }
 
