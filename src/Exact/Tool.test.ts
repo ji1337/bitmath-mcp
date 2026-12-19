@@ -20,7 +20,7 @@ describe("toolset selection", () => {
 describe("argument issue text", () => {
     const schema = z.object({ left: integer("x"), mode: z.enum(["a", "b"]), nested: z.object({ size: z.number() }).optional() }).strict();
     const issues = (input: unknown) => {
-        const parsed = schema.safeParse(input);
+        const parsed = schema.safeParse(input, { reportInput: true });
         if (parsed.success) throw new Error("expected failure");
         return describeIssues(parsed.error.issues, ["left", "mode", "nested"]);
     };

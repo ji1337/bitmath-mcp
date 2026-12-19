@@ -158,7 +158,7 @@ export function registerExpressionTool(add, name) {
     const expressionText = () => z.string().min(1).max(4096);
     const stepName = () => z.string().refine(isStepName, "Step name must be an identifier and cannot be reserved");
     const input = () => z.union([z.string(), z.number().finite(), z.boolean()]);
-    const endpoint = () => z.number().int().safe();
+    const endpoint = () => z.int();
     add(name, description, {
         expression: z.union([expressionText(), z.record(stepName(), expressionText())]).optional()
             .describe("Formula or ordered {name: formula} map"),
@@ -173,9 +173,9 @@ export function registerExpressionTool(add, name) {
         radix: z.enum(["decimal", "hex", "binary"]).optional().describe("Compact integer output only"),
         domain: z.enum(["bigint", "fixed_width_integer", "bitvector", "number", "decimal", "rational"]).default("bigint")
             .describe("Exact bigint by default. Fixed integers and bits need width. Decimal and rational use exact fractions. Number uses binary64"),
-        variables: z.record(input()).optional().describe("Named inputs. Use text for large integers and exact decimals"),
+        variables: z.record(z.string(), input()).optional().describe("Named inputs. Use text for large integers and exact decimals"),
         precision: decimalPlaces(),
-        rounding: roundingMode().optional(),
+        rounding: roundingMode().removeDefault().optional(),
         precisionLoss: z.enum(["warn", "error", "allow"]).optional().describe("Number input digit loss, default warn"),
         width: bitWidth().optional(),
         signed: z.boolean().optional().describe("Required for fixed_width_integer"),

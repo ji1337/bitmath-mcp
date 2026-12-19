@@ -1,5 +1,5 @@
-import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema, ListToolsRequestSchema, ToolSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z, type ZodRawShape } from "zod";
 import { NumericError } from "./Numeric.js";
 
@@ -48,7 +48,7 @@ export function run<T extends object>(calculate: () => T, text: (result: T) => s
 
 export type ToolAdder = <Shape extends ZodRawShape, T extends object>(
     name: string, description: string, inputSchema: Shape,
-    calculate: (args: z.objectOutputType<Shape, z.ZodTypeAny>) => T,
+    calculate: (args: z.output<z.ZodObject<Shape>>) => T,
     text?: (result: T) => string
 ) => void;
 
@@ -106,7 +106,12 @@ function didYouMean(received: string, candidates: readonly string[]) {
     return matches.length > 0 ? ` (did you mean ${matches.map((match) => `'${match}'`).join(" or ")}?)` : "";
 }
 
-// One line per issue instead of the SDK's pretty-printed issue JSON; unions report their most specific branch.
+function inputType(input: unknown) {
+    if (input === null) return "null";
+    return Array.isArray(input) ? "array" : typeof input;
+}
+
+// Include only the relevant type or enum value in the error, never the full request.
 export function describeIssues(issues: z.ZodIssue[], keys: readonly string[] = []): string {
     return issues.map((issue) => {
         const path = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
@@ -115,24 +120,30 @@ export function describeIssues(issues: z.ZodIssue[], keys: readonly string[] = [
             const valid = issue.path.length === 0 && keys.length > 0 ? `; valid arguments: ${keys.join(", ")}` : "";
             return `${path}Unknown argument${issue.keys.length === 1 ? "" : "s"} ${unknown}${valid}`;
         }
-        if (issue.code === "invalid_enum_value") {
-            const options = issue.options.map(String), received = String(issue.received);
+        if (issue.input === undefined && ["invalid_value", "invalid_type", "invalid_union"].includes(issue.code)) return path + "Required";
+        if (issue.code === "invalid_value") {
+            const options = issue.values.map(String), received = String(issue.input);
             return `${path}'${received}' is not valid${didYouMean(received, options)}; expected one of ${options.join(", ")}`;
         }
+        if (issue.code === "invalid_type") return `${path}Expected ${issue.expected}, received ${inputType(issue.input)}`;
+        if (issue.code === "invalid_key") return path + (issue.issues[0]?.message ?? issue.message);
         if (issue.code !== "invalid_union") return path + issue.message;
-        const branches = issue.unionErrors.map((error) => error.issues[0]).filter((branch) => branch !== undefined);
+        const branches = issue.errors.flatMap(branch => branch.slice(0, 1));
         const custom = branches.find((branch) => branch.code === "custom");
         if (custom) return path + custom.message;
+        const invalidKey = branches.find(branch => branch.code === "invalid_key");
+        if (invalidKey) return path + (invalidKey.issues[0]?.message ?? invalidKey.message);
         const types = branches.filter((branch) => branch.code === "invalid_type");
-        if (types.length === branches.length && types.length > 0 && types.every((branch) => branch.path.length === issue.path.length)) {
-            const received = types[0].code === "invalid_type" ? types[0].received : "unknown";
-            if (received === "undefined") return `${path}Required`;
-            const expected = [...new Set(types.map((branch) => branch.code === "invalid_type" ? branch.expected : ""))].join(" or ");
-            return `${path}expected ${expected}, received ${received}`;
+        if (types.length === branches.length && types.length > 0 && types.every(branch => !branch.path.length)) {
+            const integer = types.find(branch => branch.expected === "int");
+            if (integer && typeof issue.input === "number") return path + integer.message;
+            const expected = [...new Set(types.map(branch => branch.expected === "int" ? "number" : branch.expected))].join(" or ");
+            return `${path}expected ${expected}, received ${inputType(issue.input)}`;
         }
         // A branch with a deeper path got further, so its message is the most useful one.
         const deepest = branches.reduce((best, branch) => branch.path.length > best.path.length ? branch : best, branches[0]);
-        return deepest ? `${deepest.path.join(".")}: ${deepest.message}` : path + issue.message;
+        if (!deepest) return path + issue.message;
+        return describeIssues([{ ...deepest, path: [...issue.path, ...deepest.path] }], keys);
     }).join("; ");
 }
 
@@ -161,20 +172,22 @@ function replaceAt(target: unknown, path: readonly (string | number)[], value: u
 }
 
 // Validate canonical keys before schemas supply defaults, so strict calls can distinguish omitted inputs.
-export function parseArguments<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, keys: readonly string[], args: unknown): Output {
+export function parseArguments<Output>(schema: z.ZodType<Output>, keys: readonly string[], args: unknown): Output {
     return parseCanonical(schema, keys, canonicalKeys(args, keys));
 }
 
-function parseCanonical<Output>(schema: z.ZodType<Output, z.ZodTypeDef, unknown>, keys: readonly string[], input: unknown): Output {
-    let parsed = schema.safeParse(input);
+function parseCanonical<Output>(schema: z.ZodType<Output>, keys: readonly string[], input: unknown): Output {
+    let parsed = schema.safeParse(input, { reportInput: true });
     if (!parsed.success) {
         const repairs = parsed.error.issues.flatMap((issue) => {
-            const option = issue.code === "invalid_enum_value" ? resolveOption(issue.received, issue.options) : undefined;
-            return option === undefined ? [] : [{ path: issue.path, option }];
+            if (issue.code !== "invalid_value" || !issue.values.every(value => typeof value === "string")) return [];
+            const option = resolveOption(issue.input, issue.values);
+            const path = issue.path.filter(key => typeof key !== "symbol");
+            return option === undefined || path.length !== issue.path.length ? [] : [{ path, option }];
         });
         if (repairs.length > 0) {
             for (const { path, option } of repairs) input = replaceAt(input, path, option);
-            parsed = schema.safeParse(input);
+            parsed = schema.safeParse(input, { reportInput: true });
         }
     }
     if (!parsed.success) throw new NumericError("INVALID_ARGUMENTS", describeIssues(parsed.error.issues, keys));
@@ -191,9 +204,9 @@ const strictFields: Record<string, readonly string[]> = {
 
 function evidenceSchema(name: string, toolset: Toolset) {
     const source = () => z.string().trim().min(1).max(256);
-    const fields: ZodRawShape = {};
+    const fields: Record<string, z.ZodType> = {};
     if (toolset === "address" || (toolset === "integer" && name !== "int_convert") || name === "evaluate" || name === "calculate") {
-        fields.source = z.union([source(), z.record(source())]).optional().describe("Caller-declared source or per-input labels, unverified");
+        fields.source = z.union([source(), z.record(z.string(), source())]).optional().describe("Caller-declared source or per-input labels, unverified");
     }
     if (strictFields[name]) {
         fields.strict = z.boolean().optional().describe(`Require explicit ${strictFields[name].join(", ")}`);
@@ -246,24 +259,33 @@ function evaluateWithEvidence(name: string, input: Record<string, unknown>, args
     };
 }
 
-// Returns a registration function per toolset; tools in disabled toolsets are skipped.
-export function toolsetRegistrar(server: McpServer, enabled: ReadonlySet<Toolset>) {
+// Handle tool calls before Zod applies defaults so strict mode sees exactly which arguments were supplied.
+export function toolsetRegistrar(server: Server, enabled: ReadonlySet<Toolset>) {
+    const tools: Tool[] = [];
+    const handlers = new Map<string, (args: unknown) => CallToolResult>();
+    server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
+    server.setRequestHandler(CallToolRequestSchema, ({ params }) => {
+        const handler = handlers.get(params.name);
+        if (!handler) return run(() => { throw new NumericError("UNKNOWN_TOOL", `Unknown tool '${params.name}'`); });
+        return handler(params.arguments ?? {});
+    });
     return (toolset: Toolset): ToolAdder => (name, description, inputSchema, calculate, text) => {
         if (!enabled.has(toolset)) return;
         // strict() turns misspelled parameter names into errors instead of silently applying defaults.
         const extra = evidenceSchema(name, toolset);
         const schema = z.object({ ...inputSchema, ...extra }).strict(), keys = Object.keys(schema.shape);
-        // The SDK validates with safeParseAsync and reports failures as unstructured text. Make that pass through,
-        // then validate here with safeParse so argument errors share the {ok: false, error} shape of other errors.
-        Object.assign(schema, { safeParseAsync: async (data: unknown) => ({ success: true, data }) });
-        // The SDK's conditional callback type cannot be resolved for a generic Shape, so the callback is cast once here.
-        const callback = (async (args: unknown) => run(() => {
-            const input = canonicalKeys(args ?? {}, keys) as Record<string, unknown>;
+        const json = z.toJSONSchema(schema, { target: "draft-7", io: "input", reused: "inline" });
+        tools.push(ToolSchema.parse({ name, description, inputSchema: json, annotations }));
+        handlers.set(name, args => run(() => {
+            const input = canonicalKeys(args, keys) as Record<string, unknown>;
+            // Zod 4 drops __proto__ from records before validating their keys.
+            if ((name === "evaluate" || name === "calculate") && input.expression && Object.hasOwn(input.expression, "__proto__")) {
+                throw new NumericError("INVALID_ARGUMENTS", "Step name must be an identifier and cannot be reserved");
+            }
             const parsed = parseCanonical(schema, keys, input);
             if (!extra.source) return calculate(parsed as Parameters<typeof calculate>[0]);
             return evaluateWithEvidence(name, input, parsed, operands =>
                 calculate(operands as Parameters<typeof calculate>[0])) as ReturnType<typeof calculate>;
-        }, text)) as unknown as ToolCallback<typeof schema>;
-        server.registerTool(name, { description, inputSchema: schema, annotations }, callback);
+        }, text));
     };
 }

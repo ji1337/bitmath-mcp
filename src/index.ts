@@ -7,7 +7,7 @@
  * and returns the calculated result.
  */
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -39,7 +39,7 @@ const oneNumber = (description: string) => ({ number: binary64Input().describe(d
 
 // Legacy tools: binary64 in, plain number text out; unsafe integer and non-finite results become typed errors.
 function binary64Tool(add: ToolAdder) {
-    return <Shape extends z.ZodRawShape>(name: string, description: string, shape: Shape, calculate: (args: z.objectOutputType<Shape, z.ZodTypeAny>) => number) =>
+    return <Shape extends z.ZodRawShape>(name: string, description: string, shape: Shape, calculate: (args: z.output<z.ZodObject<Shape>>) => number) =>
         add(name, description, shape, (args) => ({
             kind: "number", exact: false, precision: "binary64",
             value: requireSafeBinary64(calculate(args), "Binary64 result (use bigint_calculate for exact integers)")
@@ -105,11 +105,11 @@ function registerLegacyTools(add: ToolAdder) {
 }
 
 export default function createServer(options: ServerOptions = {}) {
-    const mathServer = new McpServer({ name: "math", version }, { instructions: INSTRUCTIONS });
+    const mathServer = new Server({ name: "math", version }, { instructions: INSTRUCTIONS, capabilities: { tools: {} } });
     const toolset = toolsetRegistrar(mathServer, parseToolsets(options.toolsets ?? process.env.MATH_MCP_TOOLSETS));
     registerExactTools(toolset);
     registerLegacyTools(toolset("legacy"));
-    return mathServer.server;
+    return mathServer;
 }
 
 async function main() {

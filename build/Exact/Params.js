@@ -1,15 +1,15 @@
 import { z } from "zod";
-// Each helper returns a fresh schema: zod-to-json-schema turns a reused instance into a "$ref",
-// which hides the parameter's type and description from clients that do not resolve references.
 export function integer(description) {
-    return z.union([z.string(), z.number().int()]).transform((value, context) => {
-        if (typeof value === "string")
-            return value;
-        if (Number.isSafeInteger(value))
-            return String(value);
-        context.addIssue({ code: z.ZodIssueCode.custom, message: `JSON number ${value} is outside the safe integer range; pass it as a string to preserve its digits` });
-        return z.NEVER;
-    }).describe(description);
+    const safeInteger = z.int({
+        error: issue => {
+            if (typeof issue.input !== "number")
+                return undefined;
+            if (!Number.isInteger(issue.input))
+                return "Expected integer, received float";
+            return `JSON number ${issue.input} is outside the safe integer range; pass it as a string to preserve its digits`;
+        }
+    });
+    return z.union([z.string(), safeInteger]).transform(String).describe(description);
 }
 // Exact decimal/rational text; JSON numbers are accepted when their shortest decimal text is what the caller meant.
 export function exactNumber(description) {
@@ -18,7 +18,7 @@ export function exactNumber(description) {
             return value;
         if (Number.isSafeInteger(value) || !Number.isInteger(value))
             return Object.is(value, -0) ? "-0" : String(value);
-        context.addIssue({ code: z.ZodIssueCode.custom, message: `JSON number ${value} is outside the safe integer range; pass it as a string to preserve its digits` });
+        context.addIssue({ code: "custom", message: `JSON number ${value} is outside the safe integer range; pass it as a string to preserve its digits` });
         return z.NEVER;
     }).describe(description);
 }

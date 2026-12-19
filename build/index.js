@@ -6,7 +6,7 @@
  * various mathematical operations as tools. Each tool accepts numeric inputs
  * and returns the calculated result.
  */
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -80,11 +80,11 @@ function registerLegacyTools(add) {
     registerExpressionTool(add, "calculate");
 }
 export default function createServer(options = {}) {
-    const mathServer = new McpServer({ name: "math", version }, { instructions: INSTRUCTIONS });
+    const mathServer = new Server({ name: "math", version }, { instructions: INSTRUCTIONS, capabilities: { tools: {} } });
     const toolset = toolsetRegistrar(mathServer, parseToolsets(options.toolsets ?? process.env.MATH_MCP_TOOLSETS));
     registerExactTools(toolset);
     registerLegacyTools(toolset("legacy"));
-    return mathServer.server;
+    return mathServer;
 }
 async function main() {
     const server = createServer();
