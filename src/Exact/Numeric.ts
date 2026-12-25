@@ -47,6 +47,34 @@ export function bitLength(value: bigint): number {
     return magnitude === 0n ? 0 : magnitude.toString(2).length;
 }
 
+// Every finite binary64 is an integer multiple of 2^-1074. Keep products in
+// these units when their individual magnitudes can overflow before cancellation.
+export const UNIT_EXPONENT = -1074;
+export function binaryUnits(value: number): bigint {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, Math.abs(value));
+    const bits = view.getBigUint64(0);
+    const exponent = bits >> 52n;
+    const fraction = bits & ((1n << 52n) - 1n);
+    const units = exponent === 0n ? fraction : ((1n << 52n) | fraction) << (exponent - 1n);
+    return value < 0 ? -units : units;
+}
+
+// Round to the binary64 significand (or the subnormal grid) before converting
+// the integer. This also handles totals too large for a direct Number cast.
+export function scaledInteger(value: bigint, exponent: number): number {
+    if (value === 0n) return 0;
+    const magnitude = value < 0n ? -value : value;
+    const shift = Math.max(0, bitLength(magnitude) - 53, UNIT_EXPONENT - exponent);
+    let high = magnitude >> BigInt(shift);
+    if (shift > 0) {
+        const remainder = magnitude - (high << BigInt(shift));
+        const half = 1n << BigInt(shift - 1);
+        if (remainder > half || (remainder === half && (high & 1n))) high++;
+    }
+    return scaleBinary(Number(value < 0n ? -high : high), exponent + shift);
+}
+
 // |value| < 2^8192 is equivalent to bitLength(value) <= 8192 without building a binary string.
 const EXACT_LIMIT = 1n << BigInt(MAX_EXACT_BITS);
 function exceedsExactBits(value: bigint): boolean {
@@ -67,27 +95,33 @@ export function gcd(left: bigint, right: bigint): bigint {
     return a;
 }
 
-// Square-and-multiply; every intermediate product is checked against the exact-result limit.
-export function power(base: bigint, exponent: bigint): bigint {
-    if (exponent < 0n || exponent > BigInt(MAX_EXACT_BITS)) {
+// Wrapping bounds each product independently of the exponent's numeric value.
+export function power(base: bigint, exponent: bigint, wrap?: (value: bigint) => bigint): bigint {
+    if (exponent < 0n) throw new NumericError("INVALID_EXPONENT", "Exponent must be nonnegative");
+    if (!wrap && exponent > BigInt(MAX_EXACT_BITS)) {
         throw new NumericError("INVALID_EXPONENT", `Exponent must be from 0 to ${MAX_EXACT_BITS}`);
     }
+    const fit = wrap ?? requireResultSize;
     let result = 1n, factor = base, remaining = exponent;
     while (remaining > 0n) {
-        if (remaining & 1n) result = requireResultSize(result * factor);
+        if (remaining & 1n) result = fit(result * factor);
         remaining >>= 1n;
-        if (remaining > 0n) factor = requireResultSize(factor * factor);
+        if (remaining > 0n) factor = fit(factor * factor);
     }
     return result;
 }
 
+export function integerPreview(text: string) {
+    return text.length <= 64 ? text : `${text.slice(0, 64)}… (${text.length} characters)`;
+}
+
 export function parseInteger(text: string): bigint {
+    if (text.length > MAX_EXACT_BITS + 3) {
+        throw new NumericError("INTEGER_TOO_LARGE", `Input exceeds ${MAX_EXACT_BITS} bits`);
+    }
     const trimmed = text.trim();
     if (!INTEGER_TEXT.test(trimmed)) {
-        throw new NumericError("INVALID_INTEGER", `Invalid integer: ${text}`);
-    }
-    if (trimmed.length > MAX_EXACT_BITS + 3) {
-        throw new NumericError("INTEGER_TOO_LARGE", `Input exceeds ${MAX_EXACT_BITS} bits`);
+        throw new NumericError("INVALID_INTEGER", `Invalid integer: ${integerPreview(text)}`);
     }
     const negative = trimmed.startsWith("-");
     const magnitude = BigInt(trimmed.replace(/^[+-]/, "").replaceAll("_", ""));

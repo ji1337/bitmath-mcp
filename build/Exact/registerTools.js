@@ -152,7 +152,7 @@ export function registerExpressionTool(add, name) {
         "Operators, loosest first as in Python: || && comparisons | ^ & << >> >>> + - * / % ** and unary - ~ !.",
         "In integer domains '/' must divide exactly (div(a, b) truncates toward zero) and '%' takes the dividend's sign, as in C.",
         "Functions: abs min max gcd div sext(x, bits) zext(x, bits) mask(start, length) popcount bit_length; with a width: rol ror ashr lshr (x, count).",
-        "The number domain adds sqrt cbrt exp log log2 log10 sin cos tan asin acos atan atan2 hypot floor ceil round trunc and the constants pi, e.",
+        "The number domain adds sqrt cbrt exp log log2 log10 sin cos tan asin acos atan atan2 hypot floor ceil round (JS ties toward +infinity) round_away (C ties away from zero) trunc and pi, e.",
         "Use expression or steps. Each step binds its exact or binary64 result before output rounding."
     ].join(" ");
     const expressionText = () => z.string().min(1).max(4096);
@@ -257,7 +257,7 @@ function registerApproximateTools(add) {
         coefficients: z.array(approximate()).min(2).max(3).describe("Highest-degree coefficient first, e.g. [1, -3, 2]")
     }, ({ coefficients }) => polynomialRoots(coefficients));
     const fx = () => z.string().min(1).max(4096).describe("Number-domain expression in x, e.g. 'x ** 2 - 2'");
-    add("numerical_root", "Bisection on a continuous function with a bracketed sign change. Convergence requires absolute residual within tolerance", {
+    add("numerical_root", "Bisection on a continuous function with a bracketed sign change. Requires a zero or both residual and bracket width within tolerance", {
         expression: fx(), lower: approximate(), upper: approximate(),
         tolerance: z.number().finite().positive().default(1e-10), maxIterations: z.number().int().min(1).max(10000).default(100)
     }, ({ expression, lower, upper, tolerance, maxIterations }) => numericalRoot(expression, lower, upper, tolerance, maxIterations));

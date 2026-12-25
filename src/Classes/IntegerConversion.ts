@@ -1,4 +1,4 @@
-import { parseInteger, NumericError } from "../Exact/Numeric.js";
+import { integerPreview, parseInteger, NumericError } from "../Exact/Numeric.js";
 
 export type NumberConversion = string | { text: string; size?: number };
 
@@ -29,10 +29,11 @@ export class IntegerConversion {
         try {
             value = parseInteger(text);
         } catch (cause) {
+            const input = integerPreview(text);
             const message = cause instanceof NumericError && cause.code === "INTEGER_TOO_LARGE"
                 ? cause.message
-                : `Invalid number: ${text}`;
-            return { input: text, result: null, error: message };
+                : `Invalid number: ${input}`;
+            return { input, result: null, error: message };
         }
         const requestedSize = typeof request === "string" ? undefined : request.size;
         if (requestedSize !== undefined && (!Number.isInteger(requestedSize) || requestedSize < 1 || requestedSize > MAX_BYTES)) {
@@ -47,7 +48,8 @@ export class IntegerConversion {
 
         const bits = BigInt(size * 8);
         if (size > MAX_BYTES || value < -(1n << (bits - 1n)) || value >= (1n << bits)) {
-            return { input: text, result: null, error: `Number ${text} is too big for ${size} bytes` };
+            const input = integerPreview(text);
+            return { input, result: null, error: `Number ${input} is too big for ${size} bytes` };
         }
 
         let encoded = value < 0n ? (1n << bits) + value : value;

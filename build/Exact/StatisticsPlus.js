@@ -1,4 +1,4 @@
-import { NumericError, requireFinite } from "./Numeric.js";
+import { binaryExponent, binaryUnits, NumericError, requireFinite, scaleBinary, scaledInteger, UNIT_EXPONENT } from "./Numeric.js";
 function samples(values) {
     if (!Array.isArray(values) || values.length === 0 || values.length > 100000 || values.some((value) => !Number.isFinite(value))) {
         throw new NumericError("INVALID_DATA", "Expected 1 to 100000 finite observations");
@@ -16,7 +16,12 @@ function sum(values) {
         compensation += Math.abs(total) >= Math.abs(value) ? (total - next) + value : (value - next) + total;
         total = next;
     }
-    return total + compensation;
+    const result = total + compensation;
+    if (Number.isFinite(result))
+        return result;
+    // Retry only overflowing sums, retaining small terms through cancellation.
+    const units = values.reduce((acc, value) => acc + binaryUnits(value), 0n);
+    return scaledInteger(units, UNIT_EXPONENT);
 }
 function average(values) {
     const total = sum(values);
@@ -28,6 +33,23 @@ function average(values) {
 }
 function result(operation, value) {
     return { kind: "number", exact: false, precision: "binary64", operation, value: finite(value) };
+}
+// Scale before subtraction, then center relative to the midpoint of the range.
+// This keeps small spreads around a large offset and avoids squaring raw inputs.
+function centered(values) {
+    let min = values[0], max = values[0];
+    for (const value of values) {
+        min = Math.min(min, value);
+        max = Math.max(max, value);
+    }
+    const exponent = binaryExponent(Math.max(Math.abs(min), Math.abs(max)));
+    const midpoint = (scaleBinary(min, -exponent) + scaleBinary(max, -exponent)) / 2;
+    const offsets = values.map(value => scaleBinary(value, -exponent) - midpoint);
+    const mean = sum(offsets) / values.length;
+    return { constant: min === max, exponent, deviations: offsets.map(value => value - mean) };
+}
+function sumSquares(values) {
+    return sum(values.map(value => value * value));
 }
 export function statisticsCalculate(operation, values, other, quantile, sample = false) {
     const data = samples(values);
@@ -64,24 +86,30 @@ export function statisticsCalculate(operation, values, other, quantile, sample =
     const divisor = sample ? data.length - 1 : data.length;
     if (divisor === 0)
         throw new NumericError("INVALID_SAMPLE", "Sample statistic requires at least two observations");
-    const mean = average(data);
+    const left = centered(data);
     if (operation === "variance" || operation === "stddev") {
-        const variance = finite(data.reduce((sum, value) => sum + (value - mean) ** 2, 0) / divisor);
-        return { kind: "number", exact: false, precision: "binary64", operation, sample, value: finite(operation === "stddev" ? Math.sqrt(variance) : variance) };
+        const variance = sumSquares(left.deviations) / divisor;
+        const value = operation === "stddev" ? scaleBinary(Math.sqrt(variance), left.exponent)
+            : scaleBinary(variance, 2 * left.exponent);
+        if (value === 0 && !left.constant)
+            throw new NumericError("UNDERFLOW", `${operation} underflows binary64`);
+        return { ...result(operation, value), sample };
     }
     if (other === undefined)
         throw new NumericError("MISSING_OPERAND", "Second data set is required");
     const second = samples(other);
     if (second.length !== data.length)
         throw new NumericError("DIMENSION_MISMATCH", "Data sets must have equal lengths");
-    const secondMean = average(second);
-    const cross = finite(data.reduce((sum, value, index) => sum + (value - mean) * (second[index] - secondMean), 0));
-    if (operation === "covariance")
-        return { kind: "number", exact: false, precision: "binary64", operation, sample, value: finite(cross / divisor) };
-    const leftSquares = finite(data.reduce((sum, value) => sum + (value - mean) ** 2, 0));
-    const rightSquares = finite(second.reduce((sum, value) => sum + (value - secondMean) ** 2, 0));
-    if (leftSquares === 0 || rightSquares === 0)
+    const right = centered(second);
+    const cross = sum(left.deviations.map((value, index) => value * right.deviations[index]));
+    if (operation === "covariance") {
+        const value = scaleBinary(cross / divisor, left.exponent + right.exponent);
+        if (value === 0 && cross !== 0)
+            throw new NumericError("UNDERFLOW", "Covariance underflows binary64");
+        return { ...result(operation, value), sample };
+    }
+    if (left.constant || right.constant)
         throw new NumericError("INVALID_DOMAIN", "Correlation is undefined for constant data");
-    const scale = Math.sqrt(leftSquares) * Math.sqrt(rightSquares);
-    return { kind: "number", exact: false, precision: "binary64", operation, value: finite(cross / scale) };
+    const scale = Math.sqrt(sumSquares(left.deviations) * sumSquares(right.deviations));
+    return result(operation, Math.max(-1, Math.min(1, cross / scale)));
 }

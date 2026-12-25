@@ -1,4 +1,4 @@
-import { binaryExponent, NumericError, requireFinite, scaleBinary } from "./Numeric.js";
+import { binaryExponent, binaryUnits, bitLength, NumericError, requireFinite, scaleBinary, scaledInteger, UNIT_EXPONENT } from "./Numeric.js";
 
 function finite(value: number): number {
     return requireFinite(value, "Linear-algebra result");
@@ -25,7 +25,8 @@ export function vectorCalculate(operation: "dot" | "cross" | "norm", leftInput: 
     const right = vector(rightInput);
     if (operation === "dot") {
         if (left.length !== right.length) throw new NumericError("DIMENSION_MISMATCH", "Dot product requires equal vector lengths");
-        return { kind: "number", exact: false, precision: "binary64", value: finite(left.reduce((sum, value, index) => sum + value * right[index], 0)) };
+        const products = left.reduce((sum, value, index) => sum + binaryUnits(value) * binaryUnits(right[index]), 0n);
+        return { kind: "number", exact: false, precision: "binary64", value: finite(scaledInteger(products, 2 * UNIT_EXPONENT)) };
     }
     if (left.length !== 3 || right.length !== 3) throw new NumericError("DIMENSION_MISMATCH", "Cross product requires two 3D vectors");
     return { kind: "vector", exact: false, precision: "binary64", dimensions: 3, value: checkedVector([
@@ -66,21 +67,52 @@ function inverseOrSolve(a: number[][], right: number[][], tolerance: number) {
     }
     return checkedMatrix(work.map((row) => row.slice(n)));
 }
+function unitVector(x: number, y: number) {
+    const scale = Math.max(Math.abs(x), Math.abs(y));
+    if (scale === 0) return null;
+    const norm = Math.hypot(x / scale, y / scale);
+    return [(x / scale) / norm, (y / scale) / norm];
+}
+
 function eigen2x2(a: number[][]) {
     if (a.length !== 2 || a[0].length !== 2) throw new NumericError("DIMENSION_MISMATCH", "Eigen analysis currently supports 2x2 matrices");
-    const [[aa, b], [c, d]] = a, trace = aa + d, determinant = aa * d - b * c;
-    const discriminant = trace * trace - 4 * determinant;
-    const imaginary = discriminant < 0 ? Math.sqrt(-discriminant) / 2 : 0;
-    const realOffset = discriminant >= 0 ? Math.sqrt(discriminant) / 2 : 0;
-    const values = discriminant >= 0
-        ? [{ real: finite(trace / 2 + realOffset), imaginary: 0 }, { real: finite(trace / 2 - realOffset), imaginary: 0 }]
-        : [{ real: finite(trace / 2), imaginary: finite(imaginary) }, { real: finite(trace / 2), imaginary: finite(-imaginary) }];
-    const vectors = discriminant > 0 ? values.map(({ real }) => {
-        const candidate = Math.abs(b) + Math.abs(real - aa) > Math.abs(c) + Math.abs(real - d) ? [b, real - aa] : [real - d, c];
-        const norm = Math.hypot(...candidate);
-        return norm === 0 ? null : checkedVector(candidate.map((value) => value / norm));
-    }) : [null, null];
-    return { kind: "eigenpairs", exact: false, precision: "binary64", values, vectors, warnings: discriminant <= 0 ? ["Real eigenvectors omitted for complex or repeated eigenvalues"] : [] };
+    const [aa, b, c, d] = a.flat().map(binaryUnits);
+    const trace = aa + d, difference = aa - d;
+    const discriminant = difference * difference + 4n * b * c;
+    const gapShift = Math.floor(bitLength(discriminant) / 2);
+    const magnitude = discriminant < 0n ? -discriminant : discriminant;
+    const gap = Math.sqrt(scaledInteger(magnitude, -2 * gapShift));
+    const metadata = { kind: "eigenpairs", exact: false, precision: "binary64" };
+    if (discriminant <= 0n) {
+        const real = scaledInteger(trace, UNIT_EXPONENT - 1);
+        const imaginary = finite(scaleBinary(gap, UNIT_EXPONENT + gapShift - 1));
+        return { ...metadata, values: [{ real, imaginary }, { real, imaginary: -imaginary || 0 }],
+            vectors: [null, null], warnings: ["Real eigenvectors omitted for complex or repeated eigenvalues"] };
+    }
+
+    // Add terms of the same sign, then recover the smaller eigenvalue from their product.
+    const shift = Math.max(bitLength(trace), gapShift);
+    const radius = scaleBinary(gap, gapShift - shift);
+    const large = (scaledInteger(trace, -shift) + (trace < 0n ? -radius : radius)) / 2;
+    const determinant = aa * d - b * c;
+    const detShift = bitLength(determinant);
+    const major = finite(scaleBinary(large, UNIT_EXPONENT + shift));
+    const minor = finite(scaleBinary(scaledInteger(determinant, -detShift) / large, UNIT_EXPONENT + detShift - shift));
+    const ordered = trace < 0n ? [minor, major] : [major, minor];
+    const values = ordered.map(real => ({ real, imaginary: 0 }));
+
+    // Use the larger of |lambda-a| and |lambda-d| without subtracting nearly equal numbers.
+    const offsetShift = Math.max(bitLength(difference), gapShift);
+    const offset = (Math.abs(scaledInteger(difference, -offsetShift)) + scaleBinary(gap, gapShift - offsetShift)) / 2;
+    const vectors = [1, -1].map(sign => {
+        const useFirst = (sign > 0) === (aa >= d);
+        const component = useFirst ? c : b;
+        const common = Math.max(offsetShift, bitLength(component));
+        const x = scaleBinary(sign * offset, offsetShift - common);
+        const y = scaledInteger(component, -common);
+        return useFirst ? unitVector(x, y) : unitVector(y, x);
+    });
+    return { ...metadata, values, vectors, warnings: [] };
 }
 
 export function matrixCalculate(

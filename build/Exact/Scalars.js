@@ -1,6 +1,6 @@
 import { formatInteger, gcd, NumericError, parseInteger, requireResultSize } from "./Numeric.js";
 // Optional exponent so JSON numbers such as 1e-7 (whose shortest text uses one) are accepted.
-const DECIMAL = /^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
+const DECIMAL = /^([+-]?)(?=\d|\.\d)(\d*)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
 export function fraction(numerator, denominator) {
     if (denominator === 0n)
         throw new NumericError("DIVIDE_BY_ZERO", "Denominator must not be zero");

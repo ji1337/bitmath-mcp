@@ -207,6 +207,9 @@ The compact response contains `"values": ["0x20","0x28","0x30","0x38"]`. Ranges 
 <summary><strong>Operators, output formats and limits</strong></summary>
 
 - Integer `/` requires an exact quotient. `div(a, b)` truncates toward zero. `%` follows the dividend's sign. `**` means power and `^` means XOR.
+- `010` is decimal and produces a warning in expressions. Write `0o10` for octal. The `number`, `decimal` and `rational` domains accept `.5`.
+- In the `number` domain, `round(-2.5)` follows JavaScript and returns `-2`. Use `round_away(-2.5)` for C-style rounding to `-3`. Both round to nearest and differ only on negative ties.
+- With fixed-width `overflow: "wrap"`, exponentiation wraps intermediate products. The nonnegative exponent may exceed the result width.
 - Bitwise operators bind tighter than comparisons. Signed fixed-width `>>` performs an arithmetic shift and `>>>` a logical shift. Use `sext`, `zext`, `mask`, `popcount` and `bit_length` for bit operations. `rol`, `ror`, `ashr` and `lshr` require a width.
 - In signed fixed-width expressions, direct operands of `&`, `|`, `^` and `~` may use a full-width hexadecimal, binary or octal pattern. For example, `x & 0x80000000` tests the sign bit at width 32. The result includes a warning when the pattern is interpreted as negative. Arithmetic and decimal inputs retain signed range checks.
 - Use `trace: true` to inspect the parsed expression and up to 32 intermediate operations. Compact integer output accepts `decimal`, `hex` or `binary` for `radix`. Standard output preserves padded raw bits.
@@ -216,7 +219,11 @@ The compact response contains `"values": ["0x20","0x28","0x30","0x38"]`. Ranges 
 
 ### Numerical results
 
-For determinants, `belowTolerance` flags small pivots while nonzero pivots still contribute to the result. Inversion and solving reject pivots at or below the threshold. Bisection assumes a continuous function and reports convergence only when the absolute residual meets `tolerance`. Quadratic results omit the discriminant if its original magnitude falls outside binary64 range.
+For determinants, `belowTolerance` flags small pivots while nonzero pivots still contribute to the result. Inversion and solving reject pivots at or below the threshold. Quadratic results omit the discriminant if its original magnitude falls outside binary64 range.
+
+Bisection assumes a continuous function. It stops at a computed zero or requires both the bracket width and absolute residual to meet `tolerance` for convergence. Simpson integration checks a second grid spacing before accepting convergence. Its error estimate can still miss features between sample points.
+
+Correlation is undefined when either data set is constant. Standard deviation is computed independently of the representable range of the variance. A positive variance too small for binary64 raises `UNDERFLOW`.
 
 ## Toolsets
 

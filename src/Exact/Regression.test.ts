@@ -1,10 +1,71 @@
 import { describe, expect, it } from "vitest";
 import { evaluateExpression } from "./Expression.js";
-import { matrixCalculate } from "./Linear.js";
-import { numericalRoot, polynomialRoots } from "./NumericalMethods.js";
+import { matrixCalculate, vectorCalculate } from "./Linear.js";
+import { numericalIntegrate, numericalRoot, polynomialRoots } from "./NumericalMethods.js";
 import { relativeTarget } from "./ReverseEngineering.js";
+import { statisticsCalculate } from "./StatisticsPlus.js";
 
 describe("silent wrong answers", () => {
+    it("keeps both eigenvalues across scales and near a repeated root", () => {
+        const cases = [
+            { matrix: [[1e8, 0], [0, 1e-8]], expected: [1e8, 1e-8] },
+            { matrix: [[1, 1e-9], [1e-9, 1]], expected: [1 + 1e-9, 1 - 1e-9] },
+            { matrix: [[1e-200, 0], [0, 2e-200]], expected: [2e-200, 1e-200] },
+            { matrix: [[1e200, 0], [0, 2e200]], expected: [2e200, 1e200] },
+            { matrix: [[-1e200, 0], [0, -1e-200]], expected: [-1e-200, -1e200] },
+            { matrix: [[0, 1e200], [1e-200, 0]], expected: [1, -1] }
+        ];
+        for (const { matrix, expected } of cases) {
+            const result = matrixCalculate("eigen_2x2", matrix);
+            if (!("values" in result) || !("vectors" in result)) throw new Error("Expected eigenpairs");
+            result.values.forEach(({ real, imaginary }, index) => {
+                expect(real / expected[index]).toBeCloseTo(1, 14);
+                expect(imaginary).toBe(0);
+                const vector = result.vectors[index];
+                if (!vector) throw new Error("Expected a real eigenvector");
+                expect(Math.hypot(...vector)).toBeCloseTo(1, 14);
+                matrix.forEach(([a, b], row) => {
+                    const residual = a * vector[0] + b * vector[1] - real * vector[row];
+                    expect(residual / Math.abs(real)).toBeCloseTo(0, 13);
+                });
+            });
+        }
+    });
+    it("distinguishes complex and repeated eigenvalues at extreme scales", () => {
+        expect(matrixCalculate("eigen_2x2", [[0, -1e200], [1e200, 0]])).toMatchObject({
+            values: [{ real: 0, imaginary: 1e200 }, { real: 0, imaginary: -1e200 }], vectors: [null, null]
+        });
+        expect(matrixCalculate("eigen_2x2", [[1e-200, 1], [0, 1e-200]])).toMatchObject({
+            values: [{ real: 1e-200, imaginary: 0 }, { real: 1e-200, imaginary: 0 }], vectors: [null, null]
+        });
+    });
+    it("rejects constant inputs on either side before normalizing correlation", () => {
+        const x = [0.1, 0.1, 0.1], y = [0.7, 0.7, 0.7];
+        for (const [left, right] of [[x, y], [x, [1, 2, 3]], [[1, 2, 3], y]]) {
+            expect(() => statisticsCalculate("correlation", left, right)).toThrow(/constant/);
+        }
+        expect(statisticsCalculate("variance", x)).toMatchObject({ value: 0 });
+    });
+    it("preserves small deviations and bounded correlations independently of scale", () => {
+        const tiny = [1e-200, 2e-200, 3e-200];
+        const result = statisticsCalculate("stddev", [1e-200, 3e-200]);
+        if (!("value" in result) || typeof result.value !== "number") throw new Error("Expected a scalar");
+        expect(result.value / 1e-200).toBeCloseTo(1, 14);
+        expect(statisticsCalculate("correlation", tiny, [1, 2, 3])).toMatchObject({ value: expect.closeTo(1, 14) });
+        expect(statisticsCalculate("correlation", tiny, [3e200, 2e200, 1e200])).toMatchObject({ value: expect.closeTo(-1, 14) });
+        expect(statisticsCalculate("covariance", tiny, [1e200, 2e200, 3e200], undefined, true)).toMatchObject({ value: expect.closeTo(1, 14) });
+        expect(() => statisticsCalculate("variance", tiny)).toThrow(/underflow/);
+    });
+    it("retains cancellation terms in sums and dot products", () => {
+        expect(statisticsCalculate("sum", [1e308, 1e308, -1e308])).toMatchObject({ value: 1e308 });
+        expect(vectorCalculate("dot", [1e16, 1, -1e16], [1, 1, 1])).toMatchObject({ value: 1 });
+        expect(vectorCalculate("dot", [1e308, 1, -1e308], [2, 1, 2])).toMatchObject({ value: 1 });
+    });
+    it("requires a narrow bracket for small residuals and checks periodic integrands off the nested grid", () => {
+        expect(numericalRoot("1e-20*(x-0.3)", 0, 1)).toMatchObject({ value: expect.closeTo(0.3, 9), converged: true });
+        expect(numericalRoot("(x-1)**9", 0, 3)).toMatchObject({ value: expect.closeTo(1, 9), converged: true });
+        expect(numericalIntegrate("sin(x*pi*200)**2", 0, 1)).toMatchObject({ value: expect.closeTo(0.5, 10), converged: true });
+    });
     it("refuses to guess the sign of a prefixed displacement", () => {
         expect(() => relativeTarget("0x140001000", "0xfffffffb", 64)).toThrow(/ambiguous/);
         expect(relativeTarget("0x140001000", "0xfffffffb", 64, 32, "raw_bits").value.hexadecimal).toBe("0x140000ffb");

@@ -64,7 +64,7 @@ function registerLegacyTools(add) {
     const unary = [
         ["floor", "Rounds a number down to the nearest integer", "The number to round down", Arithmetic.floor],
         ["ceiling", "Rounds a number up to the nearest integer", "The number to round up", Arithmetic.ceil],
-        ["round", "Rounds a number to the nearest integer", "The number to round", Arithmetic.round],
+        ["round", "Rounds to nearest with JavaScript ties toward positive infinity. Use evaluate with round_away for C-style ties", "The number to round", Arithmetic.round],
         ["sin", "Calculates the sine of a number in radians", "The number in radians to find the sine of", Trigonometric.sin],
         ["arcsin", "Calculates the arcsine (in radians) of a number", "The number to find the arcsine of", Trigonometric.arcsin],
         ["cos", "Calculates the cosine of a number in radians", "The number in radians to find the cosine of", Trigonometric.cos],

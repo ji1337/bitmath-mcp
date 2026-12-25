@@ -72,11 +72,12 @@ export function numericalRoot(expression: string, lower: number, upper: number, 
         middle = a < 0 && b > 0 ? (a + b) / 2 : a + (b - a) / 2;
         fm = f(middle);
         const residual = Math.abs(fm);
-        const converged = residual <= tolerance;
-        const growing = (b - a) / 2 <= tolerance && residual > initialResidual;
+        const narrow = b - a <= tolerance;
+        const converged = fm === 0 || (narrow && residual <= tolerance);
+        const growing = narrow && residual > initialResidual;
         if (converged || growing || middle === a || middle === b) {
             return { kind: "number", exact: false, precision: "binary64", method: "bisection", value: middle,
-                residual, bracket: [a, b], converged, iterations: iterations + 1, tolerance,
+                residual, bracket: fm === 0 ? [middle, middle] : [a, b], converged, iterations: iterations + 1, tolerance,
                 ...(!converged && growing ? { warnings: ["Residual grew across a narrow bracket. Check for a discontinuity."] } : {}) };
         }
         if (Math.sign(fm) === Math.sign(fa)) { a = middle; fa = fm; }
@@ -96,10 +97,22 @@ export function numericalIntegrate(expression: string, lower: number, upper: num
     if (!Number.isInteger(segments) || segments < 2 || segments > 2000 || segments % 2 !== 0) throw new NumericError("INVALID_SEGMENTS", "Simpson segments must be even and from 2 to 2000");
     if (!Number.isFinite(tolerance) || tolerance <= 0) throw new NumericError("INVALID_TOLERANCE", "Tolerance must be positive and finite");
     const f = realFunction(expression);
-    const coarse = simpson(f, lower, upper, segments), fine = simpson(f, lower, upper, segments * 2);
-    const errorEstimate = validNumber(Math.abs(fine - coarse) / 15, "Integration error estimate");
-    return { kind: "number", exact: false, precision: "binary64", method: "simpson", value: fine, errorEstimate,
-        converged: errorEstimate <= tolerance, segments: segments * 2, tolerance };
+    const coarse = simpson(f, lower, upper, segments);
+    let count = segments * 2;
+    let value = simpson(f, lower, upper, count);
+    let errorEstimate = validNumber(Math.abs(value - coarse) / 15, "Integration error estimate");
+    // Nested grids can sample the same phase throughout a periodic function.
+    // Before accepting convergence, check an even grid with different spacing.
+    if (errorEstimate <= tolerance) {
+        const check = simpson(f, lower, upper, count + 2);
+        if (Math.abs(check - value) > tolerance) {
+            count = 2 * count + 2;
+            value = simpson(f, lower, upper, count);
+            errorEstimate = validNumber(Math.abs(value - check), "Integration error estimate");
+        }
+    }
+    return { kind: "number", exact: false, precision: "binary64", method: "simpson", value, errorEstimate,
+        converged: errorEstimate <= tolerance, segments: count, tolerance };
 }
 export function numericalDifferentiate(expression: string, x: number, step = 1e-5, tolerance = 1e-6) {
     validNumber(x, "Evaluation point");

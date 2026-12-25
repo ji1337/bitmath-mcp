@@ -14,7 +14,8 @@ const CONSTANTS = { pi: Math.PI, e: Math.E };
 const NUMBER_FUNCTIONS = {
     sqrt: Math.sqrt, cbrt: Math.cbrt, sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos, atan: Math.atan,
     atan2: Math.atan2, hypot: Math.hypot, log: Math.log, log2: Math.log2, log10: Math.log10, exp: Math.exp,
-    floor: Math.floor, ceil: Math.ceil, round: Math.round, trunc: Math.trunc
+    floor: Math.floor, ceil: Math.ceil, round: Math.round, trunc: Math.trunc,
+    round_away: value => value < 0 ? -Math.round(-value) : Math.round(value)
 };
 function lex(expression) {
     if (expression.length > 4096)
@@ -26,7 +27,7 @@ function lex(expression) {
             continue;
         }
         const source = expression.slice(i);
-        const number = source.match(/^(?:0[xX][\da-fA-F](?:_?[\da-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|\d(?:_?\d)*(?:\.\d+)?(?:[eE][+-]?\d+)?)/);
+        const number = source.match(/^(?:0[xX][\da-fA-F](?:_?[\da-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|(?:\d(?:_?\d)*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)/);
         const name = source.match(/^[A-Za-z_][A-Za-z_0-9]*/);
         const op = source.match(/^(?:>>>|<<|>>|\*\*|==|!=|<=|>=|&&|\|\||[+\-*/%&|^~!<>(),])/);
         const match = number ?? name ?? op;
@@ -248,6 +249,11 @@ class Evaluator {
         }
         return { type: "integer", value };
     }
+    warnLeadingZero(text) {
+        if (/^[+-]?0_?\d[\d_]*$/.test(text)) {
+            this.warnings.add("Leading-zero integers are decimal. Use 0o for octal.");
+        }
+    }
     discard(operation) {
         this.bitsDiscarded = true;
         this.informationLoss = true;
@@ -257,6 +263,7 @@ class Evaluator {
         if (depth > 64)
             throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
         if (node.type === "literal") {
+            this.warnLeadingZero(node.text);
             if (this.options.domain === "decimal" || this.options.domain === "rational") {
                 return this.scalarInput(node.text.replaceAll("_", ""));
             }
@@ -283,6 +290,8 @@ class Evaluator {
             const input = this.options.variables[node.text];
             if (typeof input === "boolean")
                 return { type: "boolean", value: input };
+            if (typeof input === "string" && input.length <= 4096)
+                this.warnLeadingZero(input.trim());
             if (this.options.domain === "decimal" || this.options.domain === "rational")
                 return this.scalarInput(input);
             if (this.options.domain === "number") {
@@ -299,6 +308,7 @@ class Evaluator {
         if (node.type === "unary") {
             // Validate the signed literal as a whole so the minimum signed value remains representable.
             if (node.op === "-" && node.child.type === "literal" && this.options.domain === "fixed_width_integer") {
+                this.warnLeadingZero(node.child.text);
                 return this.record("-", this.integerInput(-parseInteger(node.child.text), context));
             }
             const child = this.evaluate(node.child, depth + 1, node.op === "~" ? "mask" : "value");
@@ -337,7 +347,9 @@ class Evaluator {
             return this.record(op, { type: "boolean", value: false });
         if (op === "||" && boolean(left))
             return this.record(op, { type: "boolean", value: true });
-        const right = this.evaluate(node.right, depth + 1, ["<<", ">>", ">>>"].includes(op) ? "parameter" : operand);
+        const wrappingPower = op === "**" && this.options.domain === "fixed_width_integer" && this.options.overflow === "wrap";
+        const parameter = wrappingPower || ["<<", ">>", ">>>"].includes(op);
+        const right = this.evaluate(node.right, depth + 1, parameter ? "parameter" : operand);
         if (op === "&&" || op === "||")
             return this.record(op, { type: "boolean", value: op === "&&" ? boolean(left) && boolean(right) : boolean(left) || boolean(right) });
         if (["==", "!=", "<", "<=", ">", ">="].includes(op)) {
@@ -367,6 +379,10 @@ class Evaluator {
             if (this.options.domain === "bitvector")
                 throw new NumericError("TYPE_MISMATCH", "Bitvector arithmetic requires an explicit integer interpretation");
             const a = integer(left), b = integer(right);
+            if (wrappingPower) {
+                const result = power(a, b, value => integer(this.fit(value)));
+                return this.record(op, this.fit(result));
+            }
             if (this.options.domain === "fixed_width_integer") {
                 this.bits(left);
                 this.bits(right);
@@ -410,7 +426,11 @@ class Evaluator {
         if (Object.prototype.hasOwnProperty.call(NUMBER_FUNCTIONS, name)) {
             if (this.options.domain !== "number")
                 throw new NumericError("TYPE_MISMATCH", `${name} requires domain "number"`);
-            return this.record(name, finite(NUMBER_FUNCTIONS[name](...args.map(number))));
+            const operands = args.map(number);
+            if (name === "round" && operands[0] % 1 === -0.5) {
+                this.warnings.add("round follows JavaScript ties toward positive infinity. Use round_away for C-style ties.");
+            }
+            return this.record(name, finite(NUMBER_FUNCTIONS[name](...operands)));
         }
         if (name === "min" || name === "max") {
             if (args[0].type === "fraction" && args[1].type === "fraction") {

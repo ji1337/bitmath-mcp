@@ -2,6 +2,22 @@ import { describe, expect, it } from "vitest";
 import { evaluateExpression } from "./Expression.js";
 
 describe("typed expression evaluation", () => {
+    it("documents ambiguous numeric conventions and accepts leading decimal points", () => {
+        expect(evaluateExpression("round(-2.5)", { domain: "number" })).toMatchObject({ value: -2, warnings: [expect.stringContaining("JavaScript")] });
+        expect(evaluateExpression("round_away(-2.5)", { domain: "number" })).toMatchObject({ value: -3 });
+        expect(evaluateExpression("010 + 1", { domain: "bigint" })).toMatchObject({ value: { decimal: "11" }, warnings: [expect.stringContaining("0o")] });
+        expect(evaluateExpression("0o10 + 1", { domain: "bigint" })).toMatchObject({ value: { decimal: "9" } });
+        expect(evaluateExpression(".5 + x", { domain: "number", variables: { x: ".5" } })).toMatchObject({ value: 1 });
+        expect(evaluateExpression(".5e1 + .5", { domain: "decimal" })).toMatchObject({ value: "5.5" });
+        expect(evaluateExpression("-.5", { domain: "rational" })).toMatchObject({ value: "-1/2" });
+    });
+    it("wraps intermediate powers without limiting the exponent to the output width", () => {
+        const options = { domain: "fixed_width_integer", signed: false, width: 32, overflow: "wrap" } as const;
+        expect(evaluateExpression("3 ** 9000", options)).toMatchObject({ value: { decimal: "386712609" }, overflowed: true, informationLoss: true });
+        expect(evaluateExpression("3 ** e", { ...options, width: 8, variables: { e: 9000 } })).toMatchObject({ value: { decimal: "33" } });
+        expect(() => evaluateExpression("3 ** 9000", { domain: "bigint" })).toThrow(/Exponent/);
+        expect(() => evaluateExpression("3 ** -1", options)).toThrow(/nonnegative/);
+    });
     it("preserves unary operands in a traced power", () => {
         const traced = evaluateExpression("(-2) ** 2", { domain: "bigint", trace: true });
         expect(traced).toMatchObject({ parsed: "((-2) ** 2)", value: { decimal: "4" } });
