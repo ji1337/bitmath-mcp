@@ -11,7 +11,7 @@ afterEach(async () => {
 
 async function connectedClient(toolsets?: string) {
     const server = createServer({ toolsets });
-    const client = new Client({ name: "math-mcp-test", version: "1.0.0" });
+    const client = new Client({ name: "bitmath-mcp-test", version: "1.0.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     await client.connect(clientTransport);
@@ -98,6 +98,43 @@ describe("MCP exact tools", () => {
         expect(legacy.structuredContent).toMatchObject({ inputValidation: {
             defaults: { addressWidth: 64, displacementKind: "signed_displacement" }, unchecked: ["displacementWidth"], rangesChecked: false
         } });
+    });
+
+    it("wraps only the final relative address on explicit request", async () => {
+        const client = await connectedClient("address");
+        const input = { instructionEnd: "0xfffffffc", displacement: 8, addressWidth: 32,
+            displacementWidth: 8, displacementKind: "signed_displacement", strict: true };
+        expect(await errorOf(client, "relative_target", input)).toMatchObject({ code: "OUT_OF_RANGE" });
+        const wrap = { ...input, overflow: "wrap" };
+        const forward = await client.callTool({ name: "relative_target", arguments: wrap });
+        expect(forward.structuredContent).toMatchObject({
+            overflow: "wrap", overflowed: true, informationLoss: true,
+            value: { hexadecimal: "0x4" }, unwrapped: { hexadecimal: "0x100000004" }
+        });
+        const back = await client.callTool({ name: "relative_target", arguments: {
+            ...wrap, instructionEnd: 0, displacement: "0xff", displacementKind: "raw_bits"
+        } });
+        expect(back.structuredContent).toMatchObject({
+            displacement: { decimal: "-1" }, value: { hexadecimal: "0xffffffff" }, unwrapped: { decimal: "-1" }
+        });
+        expect(await errorOf(client, "relative_target", { ...wrap, instructionEnd: -1 })).toMatchObject({ code: "OUT_OF_RANGE" });
+        expect(await errorOf(client, "relative_target", { ...wrap, displacement: 128 })).toMatchObject({ code: "OUT_OF_RANGE" });
+    });
+
+    it("warns only for a single multi-byte 0x token in byte decoders", async () => {
+        const client = await connectedClient("integer");
+        const input = { bytes: "0x1234", width: 16, signed: false, endianness: "little", strict: true };
+        const decoded = await client.callTool({ name: "bytes_to_int", arguments: input });
+        expect(decoded.structuredContent).toMatchObject({
+            bytes: "12 34", value: { hexadecimal: "0x3412" }, warnings: [expect.stringContaining("memory order")]
+        });
+        const array = await client.callTool({ name: "bytes_to_int_array", arguments: { ...input, bytes: " 0X1234 ", width: 8 } });
+        expect(array.structuredContent).toMatchObject({ count: 2, warnings: [expect.stringContaining("memory order")] });
+        for (const bytes of ["0xff", "0x12 0x34", "1234", [18, 52]]) {
+            const result = await client.callTool({ name: "bytes_to_int_array", arguments: { ...input, bytes, width: 8 } });
+            expect(result.structuredContent).toMatchObject({ ok: true });
+            expect(result.structuredContent).not.toHaveProperty("warnings");
+        }
     });
 
     it("checks facts and byte representations without treating a mismatch as a tool failure", async () => {

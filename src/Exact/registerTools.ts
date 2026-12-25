@@ -137,9 +137,10 @@ function registerAddressTools(add: ToolAdder) {
         displacement: integer("Signed value by default. Nonnegative prefixed values require displacementWidth. Use raw_bits for encoded patterns"),
         displacementWidth: bitWidth("Width of the encoded displacement, independent of addressWidth").optional(),
         displacementKind: z.enum(["signed_displacement", "raw_bits"]).optional(),
-        addressWidth: defaultAddressWidth()
-    }, ({ instructionEnd, displacement, addressWidth, displacementWidth, displacementKind }) =>
-        relativeTarget(instructionEnd, displacement, addressWidth, displacementWidth, displacementKind));
+        addressWidth: defaultAddressWidth(),
+        overflow: z.enum(["error", "wrap"]).optional().describe("Out-of-range targets error by default. Use wrap to reduce only the sum to addressWidth bits.")
+    }, ({ instructionEnd, displacement, addressWidth, displacementWidth, displacementKind, overflow }) =>
+        relativeTarget(instructionEnd, displacement, addressWidth, displacementWidth, displacementKind, overflow));
 
     add("indexed_address", "Element address: base + index * stride", {
         base: integer("Array base address"), index: integer("Element index"), stride: integer("Element size in bytes"),

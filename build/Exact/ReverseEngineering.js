@@ -22,7 +22,7 @@ export function rvaVa(direction, imageBaseText, valueText, addressWidth, valueKi
     return { kind: "address", ...kinds, inputKinds: { imageBase: "image_base", value: kinds.inputKind },
         direction, addressWidth, value: address(toVa ? imageBase + value : value - imageBase, addressWidth) };
 }
-export function relativeTarget(instructionEndText, displacementText, addressWidth, displacementWidth, displacementKind = "signed_displacement") {
+export function relativeTarget(instructionEndText, displacementText, addressWidth, displacementWidth, displacementKind = "signed_displacement", overflow = "error") {
     const instructionEnd = parseInteger(instructionEndText);
     const input = parseInteger(displacementText);
     address(instructionEnd, addressWidth);
@@ -38,12 +38,17 @@ export function relativeTarget(instructionEndText, displacementText, addressWidt
         displacement = displacementKind === "raw_bits" ? interpretBits(input, displacementWidth, true)
             : requireInRange(input, displacementWidth, true);
     }
+    const sum = instructionEnd + displacement;
+    const target = overflow === "wrap" ? rawBits(sum, addressWidth) : sum;
+    const overflowed = target !== sum;
     return {
         kind: "address", valueKind: "virtual_address", operation: "relative_target", addressWidth,
         inputKinds: { instructionEnd: "virtual_address", displacement: displacementKind },
         displacementKind, displacement: formatInteger(displacement),
         ...(displacementWidth === undefined ? {} : { displacementWidth, displacementBits: formatBits(rawBits(displacement, displacementWidth), displacementWidth) }),
-        value: address(instructionEnd + displacement, addressWidth)
+        value: address(target, addressWidth),
+        ...(overflow === "wrap" ? { overflow, overflowed, informationLoss: overflowed } : {}),
+        ...(overflowed ? { unwrapped: formatInteger(sum) } : {})
     };
 }
 export function indexedAddress(baseText, indexText, strideText, addressWidth) {

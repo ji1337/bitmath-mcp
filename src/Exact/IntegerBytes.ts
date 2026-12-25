@@ -56,6 +56,13 @@ function decode(bytes: number[], width: number, signed: boolean, endianness: End
     return interpretBits(bits, width, signed);
 }
 
+// A multi-byte 0x token looks like an integer literal, even though the parser reads bytes left to right.
+function byteOrderWarning(text: string) {
+    return /^0x[\da-f]{4,}$/i.test(text.trim())
+        ? { warnings: ["Read the 0x token as bytes in memory order. For an integer bit pattern, use integer_view."] }
+        : {};
+}
+
 // Width defaults to the byte count, so a caller only states it to have the length checked.
 export function bytesToInt(bytesText: string, width: number | undefined, signed: boolean, endianness: Endianness) {
     const bytes = parseByteText(bytesText);
@@ -64,7 +71,8 @@ export function bytesToInt(bytesText: string, width: number | undefined, signed:
     if (bytes.length !== width / 8) {
         throw new NumericError("BYTE_LENGTH_MISMATCH", `Expected exactly ${width / 8} bytes, got ${bytes.length}`);
     }
-    return describeValue(decode(bytes, width, signed, endianness), width, signed, endianness, bytes);
+    return { ...describeValue(decode(bytes, width, signed, endianness), width, signed, endianness, bytes),
+        ...byteOrderWarning(bytesText) };
 }
 
 export const MAX_ARRAY_ELEMENTS = 1024;
@@ -115,5 +123,6 @@ export function bytesToIntArray(bytesText: string, width: number, signed: boolea
     for (let offset = 0; offset < bytes.length; offset += size) {
         values.push(formatInteger(decode(bytes.slice(offset, offset + size), width, signed, endianness)));
     }
-    return { kind: "fixed_width_integer_array", width, signed, endianness, count: values.length, countKind: "element_count", values };
+    return { kind: "fixed_width_integer_array", width, signed, endianness, count: values.length, countKind: "element_count", values,
+        ...byteOrderWarning(bytesText) };
 }
