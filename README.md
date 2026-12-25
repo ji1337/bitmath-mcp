@@ -352,6 +352,24 @@ Use `evaluate` for a single `expression`, an ordered array of `steps`, or one fo
 | `decimal` | Base-10 output | Repeating outputs need `precision` in decimal places. Rounding defaults to `half_even`. |
 | `number` | Approximate functions and constants | IEEE 754 binary64. `precisionLoss` controls input conversion warnings with `warn`, `error` or `allow`. |
 
+### Mix integer widths in one call (local checkout)
+
+Use typed `evaluate` steps for concrete values. Declare `width` and `signed` on each input and cast. Other operations inherit the left step's type. A second named operand must match it.
+
+```json
+{
+  "domain": "fixed_width_integer", "format": "compact",
+  "steps": [
+    { "name": "x", "op": "input", "value": "-1", "width": 8, "signed": true },
+    { "name": "sx", "op": "cast", "from": "x", "mode": "sign_extend", "width": 32, "signed": true },
+    { "name": "zx", "op": "cast", "from": "x", "mode": "zero_extend", "width": 32, "signed": false }
+  ],
+  "return": ["sx", "zx"]
+}
+```
+
+`sx` is −1 and `zx` is 255. Compact output keeps each type in `details`. Use `reinterpret` to keep the same bits, `truncate` to keep the low bits, or `value` to apply the arithmetic overflow policy. Filtering with `return` preserves loss warnings. Keep formula steps in a separate call.
+
 ### Chain steps without rounding intermediate values
 
 ```json
@@ -567,6 +585,8 @@ For a single expression, `solver: "native"` checks the result against the transl
 **Local variables** · With `native`, pass up to 128 straight-line statements with initialized unsigned locals, reassignments and a final return. Supported patterns include masked rotations, exact constant quotients, a recognized 32-bit parallel population-count helper, and selected 32-to-64-bit products. Branches, loops, arbitrary calls, pointers and signed locals are unsupported.
 
 For `verificationMethod: "c_statements"`, verification composes local identities and bounded checks as each statement is substituted. It does not run an independent whole-program solver. Check `rules` and `parameterWidths`. Use `cExpression` when copying the result into C. For example, a 64-bit product of two 32-bit parameters needs `(uint64_t)x * (uint64_t)y` to avoid truncation.
+
+**Proof scope (local checkout)** · Both symbolic tools accept `output: "compact"`. It drops tree details and unchanged formula echoes but keeps warnings, proof limits and counterexamples. Use standard output to inspect a rejected formula. Check `status` and `scope` before relying on a result. A proof covers the final word (`word_value`) or the return bits (`return_value`). A caller's `source` label is never verified.
 
 **Hex-Rays pseudocode (local checkout)** · In `expression_simplify`, use `syntax: "hexrays"` only after confirming the return width, unsigned wrapping operations and logical right shifts in the disassembly. The width comes from the caller, even when the decompiler prints `__int64` for an EAX result.
 

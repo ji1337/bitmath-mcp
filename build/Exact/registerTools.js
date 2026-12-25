@@ -31,6 +31,7 @@ export function registerExactTools(toolset) {
 }
 function registerSymbolicTools(add) {
     const options = {
+        output: outputMode("Compact omits repeated formulas and tree details. Keeps proof status, limits, assumptions and counterexamples."),
         width: bitWidth("Shared integer width in bits, 1-1024"),
         signed: signedness(),
         overflow: z.literal("wrap").describe("Compare final word values under modular arithmetic, excluding intermediate flags"),
@@ -38,14 +39,31 @@ function registerSymbolicTools(add) {
         solver: z.enum(["native", "bdd", "z3"]).optional().describe("native: built-in proofs with diagram fallback. bdd: independent bit-level check. z3: external BITMATH_Z3_PATH. Require a final check for single expressions. C statements use native local proofs.")
     };
     const formula = () => z.string().min(1).max(SYMBOLIC_LIMITS.characters).describe("Integer literals, names, parentheses, + - * & | ^ ~ and << >> >>> with literal counts");
-    add("expression_equivalence", "Prove fixed-width equality, return a concrete counterexample or report unknown. Never treats an incomplete search as proof.", {
+    add("expression_equivalence", "Compare two formulas for all inputs at one width. Check status for proof, counterexample or unknown. Only final word values are compared.", {
         ...options, left: formula(), right: formula()
-    }, ({ left, right, maxCases = 16384, solver, ...word }) => expressionEquivalence(left, right, word, maxCases, solver));
-    add("expression_simplify", "Simplify fixed-width expressions or straight-line unsigned C. Use solver native for automatic subexpression proofs. Copy cExpression into C when present. Unchanged does not imply minimality.", {
+    }, ({ left, right, maxCases = 16384, solver, output, ...word }) => symbolicOutput(expressionEquivalence(left, right, word, maxCases, solver), output));
+    add("expression_simplify", "Simplify one formula or the return value of straight-line unsigned C or Hex-Rays pseudocode. Check verified, assumptions and excludedWrites. Prefer cExpression for C. Unchanged does not imply minimality.", {
         ...options, expression: formula(),
         syntax: z.enum(["c_uint32", "c_uint64", "hexrays"]).optional().describe("C source by return width, or hexrays for the return word only with confirmed 32/64-bit unsigned operations and logical shifts. Check excludedWrites. Omit for formulas."),
         endianness: z.enum(["little", "big"]).optional().describe("Hex-Rays only. Required for memory-indexed helpers such as BYTE1 and WORD2. LO/HI select by significance.")
-    }, ({ expression, maxCases = 16384, solver, syntax, endianness, ...word }) => expressionSimplify(expression, word, maxCases, solver, syntax, endianness));
+    }, ({ expression, maxCases = 16384, solver, syntax, endianness, output, ...word }) => symbolicOutput(expressionSimplify(expression, word, maxCases, solver, syntax, endianness), output));
+}
+function symbolicOutput(result, output) {
+    if (output !== "compact")
+        return result;
+    const { left, right, before, after, rejectedExpression, expression, ...summary } = result;
+    if (before && typeof before === "object" && "nodes" in before)
+        summary.before = { nodes: before.nodes };
+    if (after && typeof after === "object" && "nodes" in after)
+        summary.after = { nodes: after.nodes };
+    if (rejectedExpression !== undefined)
+        summary.rejectedExpressionOmitted = true;
+    // An unchanged translation from C can still be useful. A plain formula is already in the request.
+    if (expression !== undefined && (result.changed || (result.syntax && result.status === "unchanged")))
+        summary.expression = expression;
+    if (summary.parameters)
+        delete summary.variables;
+    return summary;
 }
 function registerIntegerTools(add) {
     const conversionInput = () => z.union([integer("Integer text or safe JSON integer"), z.object({
@@ -262,7 +280,7 @@ function registerAddressTools(add) {
 }
 export function registerExpressionTool(add, name) {
     const description = name === "calculate" ? "Alias of evaluate with tracing enabled by default" : [
-        "Evaluate an arithmetic/bitwise expression with a restricted parser (no JavaScript).",
+        "Compute concrete values. For mixed widths use typed steps in fixed_width_integer. For all-input proofs use expression_equivalence when enabled.",
         "Operators, loosest first as in Python: || && comparisons | ^ & << >> >>> + - * / % ** and unary - ~ !.",
         "In integer domains '/' must divide exactly (div(a, b) truncates toward zero) and '%' takes the dividend's sign, as in C.",
         "Functions: abs min max gcd div sext(x, bits) zext(x, bits) mask(start, length) popcount bit_length; with a width: rol ror ashr lshr (x, count).",
@@ -273,11 +291,23 @@ export function registerExpressionTool(add, name) {
     const stepName = () => z.string().refine(isStepName, "Step name must be an identifier and cannot be reserved");
     const input = () => z.union([z.string(), z.number().finite(), z.boolean()]);
     const endpoint = () => z.int();
+    const word = { name: stepName(), width: bitWidth(), signed: z.boolean() };
+    const operand = { name: stepName(), left: stepName() };
+    const typed = z.discriminatedUnion("op", [
+        z.object({ ...word, op: z.literal("input"), value: integer("Integer literal or variable name") }).strict(),
+        z.object({ ...word, op: z.literal("cast"), from: stepName(),
+            mode: z.enum(["value", "reinterpret", "sign_extend", "zero_extend", "truncate"])
+                .describe("truncate keeps low bits. Only value uses the arithmetic overflow policy.") }).strict(),
+        z.object({ ...operand, op: z.enum(["add", "subtract", "multiply", "and", "or", "xor"]),
+            right: integer("Same-type step or integer literal") }).strict(),
+        z.object({ ...operand, op: z.enum(["shift_left", "shift_right", "logical_shift_right"]), count: z.int().min(0).max(8192) }).strict(),
+        z.object({ ...operand, op: z.literal("not") }).strict()
+    ]);
     add(name, description, {
         expression: z.union([expressionText(), z.record(stepName(), expressionText())]).optional()
             .describe("Formula or ordered {name: formula} map"),
-        steps: z.array(z.object({ name: stepName(), expression: expressionText() }).strict()).min(1).max(MAX_STEPS).optional()
-            .describe("Ordered alternative to expression, with unique step names"),
+        steps: z.array(z.union([typed, z.object({ name: stepName(), expression: expressionText() }).strict()])).min(1).max(MAX_STEPS).optional()
+            .describe("Use only {name,expression} steps or only typed ops. Typed ops take width/signed on input and cast only. left/from name a prior step. shift_right follows signedness."),
         return: z.array(stepName()).min(1).max(MAX_STEPS).optional().describe("Only return these named steps"),
         forEach: z.record(stepName(), z.union([
             z.array(input()).min(1).max(MAX_BATCH),
@@ -291,8 +321,8 @@ export function registerExpressionTool(add, name) {
         precision: decimalPlaces(),
         rounding: roundingMode().removeDefault().optional(),
         precisionLoss: z.enum(["warn", "error", "allow"]).optional().describe("Number input digit loss, default warn"),
-        width: bitWidth("Integer width in bits. In bigint this scopes bit functions only, never arithmetic").optional(),
-        signed: z.boolean().optional().describe("Only for fixed_width_integer, where required. Direct prefixed operands of &, |, ^ and ~ can use the full bit pattern"),
+        width: bitWidth("Shared formula width. In bigint this scopes bit functions only. Omit for typed steps.").optional(),
+        signed: z.boolean().optional().describe("Required for fixed_width_integer formulas. Omit for typed steps. Prefixed bitwise masks can use the full bit pattern."),
         overflow: overflowPolicy(),
         trace: z.boolean().default(name === "calculate").describe("Also return the fully parenthesized parse and intermediate values")
     }, evaluateRequest);

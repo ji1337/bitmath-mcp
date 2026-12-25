@@ -36,8 +36,10 @@ function compact(results, options, radix) {
     for (const [name, result] of Object.entries(results)) {
         values[name] = compactValue(result, radix);
         exact &&= result.exact;
-        if (result.warnings || result.parsed || result.informationLoss) {
+        const typed = domain === "fixed_width_integer" && width === undefined && "width" in result;
+        if (typed || result.warnings || result.parsed || result.informationLoss) {
             details[name] = {
+                ...(typed ? { width: result.width, signed: result.signed } : {}),
                 ...(result.warnings ? { warnings: result.warnings } : {}),
                 ...(result.overflowed ? { overflowed: true } : {}),
                 ...(result.bitsDiscarded ? { bitsDiscarded: true } : {}),
@@ -51,7 +53,7 @@ function compact(results, options, radix) {
     return {
         domain, exact, values,
         ...(width !== undefined ? { width } : {}),
-        ...(domain === "fixed_width_integer" ? { signed, overflow: options.overflow ?? "error" } : {}),
+        ...(domain === "fixed_width_integer" ? { ...(signed !== undefined ? { signed } : {}), overflow: options.overflow ?? "error" } : {}),
         ...(domain === "number" ? { precision: "binary64" } : {}),
         ...(domain === "decimal" && precision !== undefined ? { precision, rounding: rounding ?? "half_even" } : {}),
         ...(Object.keys(details).length ? { details } : {})

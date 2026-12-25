@@ -245,6 +245,31 @@ describe("MCP exact tools", () => {
         expect(await errorOf(client, name, { ...options, left: "x +", right: "x" })).toMatchObject({ code: "INVALID_EXPRESSION" });
     });
 
+    it("preserves proof limits, counterexamples and caller declarations in compact symbolic results", async () => {
+        const client = await connectedClient("symbolic");
+        const args = { width: 32, signed: false, overflow: "wrap", output: "compact" };
+        const compare = async (left: string, right: string, maxCases?: number) => (await client.callTool({
+            name: "expression_equivalence", arguments: { ...args, left, right, maxCases, source: { left: "manual" } }
+        })).structuredContent;
+        const mismatch = await compare("x & 1", "x");
+        expect(mismatch).toMatchObject({ status: "counterexample", scope: "word_value", equivalent: false,
+            inputValidation: { sourceVerified: false, declaredSource: { left: "manual" } },
+            counterexample: { variables: { x: "2" }, left: { decimal: "0" }, right: { decimal: "2" } } });
+        expect(mismatch).not.toHaveProperty("left");
+        expect(await compare("x + y", "y + x", 96)).toMatchObject({ status: "unknown", verified: false, requiredCases: 97 });
+        const name = "expression_simplify";
+        const unchanged = (await client.callTool({ name, arguments: { ...args, expression: "x * y", maxCases: 1 } })).structuredContent;
+        expect(unchanged).toMatchObject({ status: "unchanged", verified: false, budgetExhausted: true, before: { nodes: 3 } });
+        expect(unchanged).not.toHaveProperty("expression");
+        const pseudo = (await client.callTool({ name, arguments: { ...args, syntax: "hexrays",
+            expression: "__int64 f(int x) { dword_401000 = 1; return x ^ x; }" } })).structuredContent;
+        expect(pseudo).toMatchObject({ scope: "return_value", declaredReturnWidth: 64, expression: "0", verified: true,
+            assumptions: expect.any(Array), warnings: expect.arrayContaining([expect.stringContaining("low 32 bits")]),
+            excludedWrites: ["dword_401000 = 1"] });
+        expect(await errorOf(client, name, { ...args, expression: "x", source: { left: "missing" } }))
+            .toMatchObject({ code: "INVALID_ARGUMENTS" });
+    });
+
     it("simplifies only proved identities and never hides a rejected operand", async () => {
         const client = await connectedClient("default,symbolic");
         const name = "expression_simplify";
@@ -798,6 +823,51 @@ describe("MCP exact tools", () => {
         expect(await errorOf(client, "evaluate", { expression: { row: "x + * 2" } }))
             .toMatchObject({ code: "INVALID_EXPRESSION", step: "row", token: "*", position: 4 });
     });
+    it("keeps types and loss across explicit conversions and filtered steps", async () => {
+        const client = await connectedClient("expression");
+        const args = { domain: "fixed_width_integer", variables: { raw: "0xff" }, strict: true, format: "compact",
+            steps: [
+                { name: "byte", op: "input", value: "raw", width: 8, signed: false },
+                { name: "s", op: "cast", from: "byte", mode: "reinterpret", width: 8, signed: true },
+                { name: "sx", op: "cast", from: "s", mode: "sign_extend", width: 64, signed: true },
+                { name: "zx", op: "cast", from: "s", mode: "zero_extend", width: 64, signed: false },
+                { name: "high", op: "add", left: "zx", right: 2 },
+                { name: "low", op: "cast", from: "high", mode: "truncate", width: 8, signed: false },
+                { name: "out", op: "xor", left: "low", right: "byte" }
+            ], return: ["sx", "zx", "out"] };
+        const response = await client.callTool({ name: "evaluate", arguments: args });
+        expect(response.structuredContent).toMatchObject({ scope: "calculation", exact: true, informationLoss: true,
+            results: { sx: "-1", zx: "255", out: "254" }, warnings: expect.arrayContaining([expect.stringContaining("low: Truncation")]),
+            details: { sx: { width: 64, signed: true }, zx: { width: 64, signed: false }, out: { width: 8, signed: false } },
+            inputValidation: { sourceVerified: false, strict: true, defaults: { overflow: "error" } } });
+        const cast = { ...args.steps[5], mode: "value" };
+        const steps = [...args.steps.slice(0, 5), cast];
+        const value = { ...args, steps, return: ["low"] };
+        expect(await errorOf(client, "evaluate", value)).toMatchObject({ step: "low" });
+        const saturated = await client.callTool({ name: "evaluate", arguments: { ...value, overflow: "saturate" } });
+        expect(saturated.structuredContent).toMatchObject({ results: { low: "255" }, details: { low: { overflowed: true, informationLoss: true } } });
+    });
+
+    it("rejects implicit width or sign changes, forward references and mixed step formats", async () => {
+        const client = await connectedClient("expression");
+        const input = { name: "a", op: "input", width: 8, signed: true, value: "-0xe" };
+        const fail = (step: object, extra = {}) => errorOf(client, "evaluate", {
+            domain: "fixed_width_integer", steps: [input, { name: "b", ...step }], ...extra
+        });
+        expect(await fail({ op: "input", value: "a", width: 16, signed: true })).toMatchObject({ code: "INVALID_CAST", step: "b" });
+        expect(await fail({ op: "add", left: "a", right: "c" })).toMatchObject({ code: "UNKNOWN_VARIABLE", step: "b" });
+        expect(await fail({ op: "cast", from: "a", mode: "truncate", width: 8, signed: false })).toMatchObject({ code: "INVALID_CAST" });
+        for (const type of [{ width: 16, signed: true }, { width: 8, signed: false }]) {
+            expect(await errorOf(client, "evaluate", { domain: "fixed_width_integer", steps: [input,
+                { ...input, ...type, name: "b", value: "1" }, { name: "c", op: "add", left: "a", right: "b" }]
+            })).toMatchObject({ code: "TYPE_MISMATCH", step: "c" });
+        }
+        expect(await fail({ expression: "a" })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        expect(await fail({ op: "not", left: "a", right: 1 })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        expect(await fail({ op: "not", left: "a" }, { width: 8 })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        expect(await fail({ op: "not", left: "a" }, { domain: "bigint" })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+    });
+
     it("maps formulas over bounded ranges and lists, identifying the failing item", async () => {
         const client = await connectedClient("expression");
         const args = { expression: "i * 2", format: "compact", forEach: { i: { start: 5, stop: 0, step: -2 } } };

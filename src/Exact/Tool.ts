@@ -209,7 +209,7 @@ const strictFields: Record<string, readonly string[]> = {
 function evidenceSchema(name: string, toolset: Toolset) {
     const source = () => z.string().trim().min(1).max(256);
     const fields: Record<string, z.ZodType> = {};
-    if (toolset === "address" || (toolset === "integer" && name !== "int_convert") || name === "evaluate" || name === "calculate") {
+    if (toolset === "address" || toolset === "symbolic" || (toolset === "integer" && name !== "int_convert") || name === "evaluate" || name === "calculate") {
         fields.source = z.union([source(), z.record(z.string(), source())]).optional().describe("Caller-declared source or per-input labels, unverified");
     }
     if (strictFields[name]) {
@@ -247,9 +247,15 @@ function evaluateWithEvidence(name: string, input: Record<string, unknown>, args
     if (name === "bytes_to_int" && input.width === undefined && "width" in result) derived.width = result.width;
     if (operands.domain === "decimal" && operands.precision !== undefined && input.rounding === undefined) defaults.rounding = "half_even";
     const addressResult = "kind" in result && (result.kind === "address" || result.kind === "offset");
-    if (!addressResult && name !== "integer_view" && !strict && source === undefined && !missing.length && !Object.keys(derived).length && !Object.keys(defaults).length) return result;
+    const symbolic = name === "expression_equivalence" || name === "expression_simplify";
+    const typed = operands.domain === "fixed_width_integer" && Array.isArray(operands.steps) && "op" in operands.steps[0];
+    const scope = symbolic ? (operands.syntax ? "return_value" : "word_value")
+        : typed || ((name === "evaluate" || name === "calculate") && (strict || source !== undefined)) ? "calculation" : undefined;
+    if (scope === "calculation" && operands.domain === "fixed_width_integer" && input.overflow === undefined) defaults.overflow = "error";
+    if (!scope && !addressResult && name !== "integer_view" && !strict && source === undefined && !missing.length && !Object.keys(derived).length && !Object.keys(defaults).length) return result;
     return {
         ...result,
+        ...(scope ? { scope } : {}),
         ...(addressResult ? { exact: true } : {}),
         inputValidation: {
             typesChecked: true, sourceVerified: false,

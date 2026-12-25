@@ -435,6 +435,8 @@ bitmath-mcp v0.10.0 实际返回的部分字段
 
 `verificationMethod: "c_statements"` 表示按赋值顺序替换，组合局部恒等式和有界验证结果，未额外运行独立的整函数求解器。可查看 `rules` 和 `parameterWidths`。复制回 C 时应使用 `cExpression`，例如两个 32 位参数做 64 位乘法时需写成 `(uint64_t)x * (uint64_t)y`，以免乘积提前截断。
 
+**验证范围（本地源码版）** · 两个符号工具都支持 `output: "compact"`。精简模式省去语法树细节和未改动的原公式，保留警告、验证限制和反例。查看被否决的公式请用标准模式。先看 `status` 和 `scope`，证明只覆盖最终定宽值（`word_value`）或返回位（`return_value`）。`source` 由调用方声明，工具不核实来源。
+
 **Hex-Rays 伪代码（本地源码版）** · 先从汇编确认返回位宽、无符号回绕和逻辑右移，再向 `expression_simplify` 传入 `syntax: "hexrays"`。即使反编译器把 EAX 返回值标成 `__int64`，工具也以调用方提供的位宽为准。
 
 ```json
@@ -459,6 +461,22 @@ bitmath-mcp v0.10.0 实际返回的部分字段
 本项目用 TypeScript 独立实现，子表达式替换参考 [GAMBA](https://doi.org/10.1109/EuroSPW59978.2023.00053)，按位处理掩码参考 [Skees 的半线性 MBA 论文](https://arxiv.org/abs/2406.10016)。
 
 ## 一次完成多步计算
+
+**混合位宽（本地源码版）** · 用 `evaluate` 计算具体数值。只在输入和转换步骤声明 `width`、`signed`。运算沿用左侧步骤的类型，右侧引用的步骤也必须同类型。
+
+```json
+{
+  "domain": "fixed_width_integer", "format": "compact",
+  "steps": [
+    { "name": "x", "op": "input", "value": "-1", "width": 8, "signed": true },
+    { "name": "sx", "op": "cast", "from": "x", "mode": "sign_extend", "width": 32, "signed": true },
+    { "name": "zx", "op": "cast", "from": "x", "mode": "zero_extend", "width": 32, "signed": false }
+  ],
+  "return": ["sx", "zx"]
+}
+```
+
+符号扩展得到 −1，零扩展得到 255。精简模式在 `details` 中保留各步类型。`reinterpret` 保持位模式，`truncate` 只保留低位，`value` 按算术溢出策略转换。用 `return` 筛选结果仍会保留信息丢失警告。公式步骤需单独调用。
 
 使用 `evaluate` 的 `steps` 引用前面的结果。大整数和精确小数用字符串传入，避免客户端提前舍入。
 

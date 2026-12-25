@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateExpression, evaluateWord, parseExpression, parseWordExpression, show } from "./Expression.js";
+import { evaluateExpression, evaluateWord, parseExpression, parseWordExpression, show, type Step } from "./Expression.js";
 import { unsignedReturn } from "./WordInput.js";
 import { hexRaysReturn } from "./HexRaysInput.js";
 import { expressionEquivalence, expressionSimplify } from "./Symbolic.js";
@@ -376,6 +376,39 @@ describe("word expression proofs", () => {
 });
 
 describe("typed expression evaluation", () => {
+    it("matches native BigInt word arithmetic at sign boundaries and nonstandard widths", () => {
+        let seed = 0x13579bdfn;
+        for (const width of [1, 2, 7, 8, 16, 31, 32, 53, 63, 64, 65, 128, 1024]) {
+            const sign = 1n << BigInt(width - 1);
+            for (const signed of [false, true]) {
+                const fit = (n: bigint) => signed ? BigInt.asIntN(width, n) : BigInt.asUintN(width, n);
+                for (const bits of [0n, sign - 1n, sign, -1n, ...Array.from({ length: 8 }, () => {
+                    seed = BigInt.asUintN(1024, seed * 6364136223846793005n + 1n);
+                    return seed;
+                })]) {
+                    const x = fit(bits), y = fit(~seed), count = width - 1;
+                    const steps: Step[] = [
+                        { name: "x", op: "input", width, signed, value: String(x) },
+                        { name: "y", op: "input", width, signed, value: String(y) },
+                        { name: "sum", op: "add", left: "x", right: "y" },
+                        { name: "product", op: "multiply", left: "sum", right: "x" },
+                        { name: "shift", op: "shift_right", left: "x", count },
+                        { name: "logical", op: "logical_shift_right", left: "x", count },
+                        { name: "raw", op: "cast", mode: "reinterpret", from: "x", width, signed: !signed }
+                    ];
+                    if (width > 1) steps.push({ name: "low", op: "cast", mode: "truncate", from: "product", width: 1, signed: false });
+                    const result = evaluateExpression(steps, { domain: "fixed_width_integer", overflow: "wrap" });
+                    const decimal = (n: bigint) => ({ value: { decimal: String(n) } });
+                    expect(result).toMatchObject({ results: {
+                        sum: decimal(fit(x + y)), product: decimal(fit((x + y) * x)),
+                        shift: decimal(x >> BigInt(count)), logical: decimal(fit(BigInt.asUintN(width, x) >> BigInt(count))),
+                        raw: decimal(signed ? BigInt.asUintN(width, x) : BigInt.asIntN(width, x)),
+                        ...(width > 1 ? { low: decimal(((x + y) * x) & 1n) } : {})
+                    } });
+                }
+            }
+        }
+    });
     it("documents ambiguous numeric conventions and accepts leading decimal points", () => {
         expect(evaluateExpression("round(-2.5)", { domain: "number" })).toMatchObject({ value: -2, warnings: [expect.stringContaining("JavaScript")] });
         expect(evaluateExpression("round_away(-2.5)", { domain: "number" })).toMatchObject({ value: -3 });

@@ -1,5 +1,6 @@
 import { fitValue, formatBits, formatInteger, gcd, interpretBits, modulus, NumericError, parseInteger, power, rawBits, requireInRange, requireResultSize, requireWidth, shiftDiscards, MAX_WIDTH } from "./Numeric.js";
 import { compareFractions, formatDecimal, fraction, fractionArithmetic, parseDecimal, parseRational, rationalResult } from "./Scalars.js";
+import { fixedWidthConvert } from "./Operations.js";
 // Python-style ranks: bitwise operators bind tighter than comparisons, so `x & 0xff == 0x41` means `(x & 0xff) == 0x41`.
 const precedence = { "||": 1, "&&": 2, "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3, "|": 4, "^": 5, "&": 6, "<<": 7, ">>": 7, ">>>": 7, "+": 8, "-": 8, "*": 9, "/": 9, "%": 9, "**": 10 };
 const POWER_RANK = precedence["**"];
@@ -687,33 +688,115 @@ export function compileExpression(expression, options) {
         return render(value, evaluator, ast, options);
     };
 }
+const binaryOps = { add: "+", subtract: "-", multiply: "*", and: "&", or: "|", xor: "^" };
+const shifts = { shift_left: "<<", shift_right: ">>", logical_shift_right: ">>>" };
+function evaluateWordStep(step, options, bindings, types) {
+    function typeOf(name) {
+        const type = types.get(name);
+        if (!type)
+            throw new NumericError("UNKNOWN_VARIABLE", "Expected a previous typed step", { variable: name });
+        return type;
+    }
+    const { width, signed } = "left" in step ? typeOf(step.left) : step;
+    const local = { ...options, width, signed };
+    validateOptions(local);
+    const variable = (text) => ({ type: "variable", text });
+    const literal = (text) => ({
+        type: "literal", text: /^[+-]0[xXbBoO]/.test(text) ? parseInteger(text).toString() : text
+    });
+    let ast;
+    if (step.op === "cast") {
+        const source = typeOf(step.from);
+        const input = integer(bindings.get(step.from));
+        const truncate = step.mode === "truncate";
+        if (truncate && width >= source.width)
+            throw new NumericError("INVALID_CAST", "Truncation requires a smaller target width");
+        const policy = truncate ? "wrap" : step.mode === "value" ? options.overflow ?? "error" : "error";
+        const cast = fixedWidthConvert(input.toString(), source.width, source.signed, width, signed, step.mode === "truncate" ? "value" : step.mode, policy);
+        const value = { type: "integer", value: BigInt(cast.value.decimal) };
+        const evaluator = new Evaluator(local);
+        evaluator.overflowed = cast.overflowed;
+        if (cast.overflowed)
+            evaluator.warnings.add("Cast overflow handled with " + policy);
+        if (truncate && (rawBits(input, source.width) >> BigInt(width)) !== 0n) {
+            evaluator.bitsDiscarded = evaluator.informationLoss = true;
+            evaluator.warnings.add("Truncation discarded nonzero high bits");
+        }
+        if (local.trace)
+            evaluator.intermediates.push({ operation: step.mode, value: cast.value.decimal });
+        ast = { type: "call", name: step.mode, args: [variable(step.from)] };
+        return { ast, value, evaluator, local };
+    }
+    if (step.op === "input") {
+        if (types.has(step.value))
+            throw new NumericError("INVALID_CAST", "Use cast to convert a previous step");
+        ast = isStepName(step.value) ? variable(step.value) : literal(step.value.trim());
+    }
+    else if (step.op === "not") {
+        ast = { type: "unary", op: "~", child: variable(step.left) };
+    }
+    else if ("count" in step) {
+        ast = { type: "binary", op: shifts[step.op], left: variable(step.left), right: literal(String(step.count)) };
+    }
+    else {
+        const ref = isStepName(step.right);
+        if (ref) {
+            const right = typeOf(step.right);
+            if (right.width !== width || right.signed !== signed)
+                throw new NumericError("TYPE_MISMATCH", "Operands must have the same width and signedness. Use cast first");
+        }
+        ast = { type: "binary", op: binaryOps[step.op], left: variable(step.left),
+            right: ref ? variable(step.right) : literal(step.right.trim()) };
+    }
+    const result = evaluateAst(ast, local, bindings);
+    integer(result.value);
+    return { ast, ...result, local };
+}
 export function evaluateExpression(expression, options, selected) {
     if (typeof expression === "string") {
         if (selected)
             throw new NumericError("INVALID_ARGUMENTS", "return requires named steps");
         return compileExpression(expression, options)();
     }
-    validateOptions(options);
     const steps = Array.isArray(expression) ? expression : Object.entries(expression).map(([name, expression]) => ({ name, expression }));
+    const typed = steps.some(step => "op" in step);
+    if (typed) {
+        if (options.domain !== "fixed_width_integer" || options.width !== undefined || options.signed !== undefined || steps.some(step => "expression" in step))
+            throw new NumericError("INVALID_ARGUMENTS", "Typed steps require fixed_width_integer, no formula steps, and width/signed only on inputs and casts");
+    }
+    else
+        validateOptions(options);
     if (!steps.length)
         throw new NumericError("INVALID_EXPRESSION", "Supply at least one named expression");
     if (steps.length > MAX_STEPS)
         throw new NumericError("EXPRESSION_TOO_COMPLEX", `At most ${MAX_STEPS} named expressions`);
     const bindings = new Map();
+    const types = new Map();
     const results = {};
     const warnings = [];
     let hiddenLoss = false;
-    for (const { name, expression: source } of steps) {
+    for (const step of steps) {
+        const { name } = step;
         if (!isStepName(name))
             throw new NumericError("INVALID_EXPRESSION", `Step name '${name}' must be an identifier and cannot be reserved`);
         if (bindings.has(name))
             throw new NumericError("INVALID_ARGUMENTS", `Duplicate step '${name}'`, { step: name });
         try {
-            const ast = parseExpression(source);
-            const { value, evaluator } = evaluateAst(ast, options, bindings);
+            if (typed && Object.hasOwn(options.variables ?? {}, name))
+                throw new NumericError("INVALID_ARGUMENTS", "Typed step names must not shadow variables");
+            let ast, value, evaluator, local = options;
+            if ("op" in step) {
+                const word = evaluateWordStep(step, options, bindings, types);
+                ({ ast, value, evaluator, local } = word);
+                types.set(name, { width: word.local.width, signed: word.local.signed });
+            }
+            else {
+                ast = parseExpression(step.expression);
+                ({ value, evaluator } = evaluateAst(ast, options, bindings));
+            }
             bindings.set(name, value);
             if (!selected || selected.includes(name))
-                results[name] = render(value, evaluator, ast, options);
+                results[name] = render(value, evaluator, ast, local);
             else {
                 hiddenLoss ||= evaluator.informationLoss || evaluator.overflowed;
                 for (const warning of evaluator.warnings)
