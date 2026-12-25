@@ -8,6 +8,22 @@ export class NumericError extends Error {
         this.name = "NumericError";
     }
 }
+// Inputs are finite. log2 rounds to 1024 near MAX_VALUE, but 2 ** 1024 is infinite.
+export function binaryExponent(value) {
+    return value === 0 ? 0 : Math.min(1023, Math.floor(Math.log2(Math.abs(value))));
+}
+// Keep the scale itself in the normal binary64 range, even for subnormal operands.
+export function scaleBinary(value, exponent) {
+    while (exponent > 1023) {
+        value *= 2 ** 1023;
+        exponent -= 1023;
+    }
+    while (exponent < -1022) {
+        value *= 2 ** -1022;
+        exponent += 1022;
+    }
+    return value * 2 ** exponent;
+}
 // Approximate tools: any finite binary64 is acceptable because results already carry exact: false.
 export function requireFinite(value, context = "Result") {
     if (!Number.isFinite(value))

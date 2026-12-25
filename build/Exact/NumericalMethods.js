@@ -1,4 +1,4 @@
-import { NumericError, requireFinite } from "./Numeric.js";
+import { binaryExponent, NumericError, requireFinite, scaleBinary } from "./Numeric.js";
 import { compileExpression } from "./Expression.js";
 function validNumber(value, name) {
     return requireFinite(value, name);
@@ -31,19 +31,32 @@ export function polynomialRoots(coefficients) {
         const [a, b] = coefficientsTrimmed;
         return { kind: "roots", exact: false, precision: "binary64", degree: 1, roots: [{ real: validNumber(-b / a, "Root"), imaginary: 0 }] };
     }
-    const [a, b, c] = coefficientsTrimmed, discriminant = b * b - 4 * a * c;
-    validNumber(discriminant, "Discriminant");
+    // Normalize the products b² and 4ac, not all coefficients by the largest one.
+    // A common scale can erase c even when both roots are representable.
+    const [a, b, c] = coefficientsTrimmed;
+    const ea = binaryExponent(a), eb = binaryExponent(b), ec = binaryExponent(c);
+    const productExponent = ea + ec;
+    const productScale = Math.floor(productExponent / 2);
+    const scale = c === 0 ? eb : b === 0 ? productScale : Math.max(eb, productScale);
+    const scaledA = scaleBinary(a, -ea), scaledC = scaleBinary(c, -ec);
+    const scaledB = scaleBinary(b, -scale);
+    const discriminant = scaledB * scaledB - scaleBinary(4 * scaledA * scaledC, productExponent - 2 * scale);
+    const original = scaleBinary(discriminant, 2 * scale);
+    const reported = Number.isFinite(original) && (original !== 0 || discriminant === 0) ? { discriminant: original } : {};
     if (discriminant < 0) {
-        const real = validNumber(-b / (2 * a), "Root") || 0, imaginary = validNumber(Math.sqrt(-discriminant) / Math.abs(2 * a), "Root");
-        return { kind: "roots", exact: false, precision: "binary64", degree: 2, discriminant, roots: [{ real, imaginary }, { real, imaginary: -imaginary }] };
+        const normalizedB = scaleBinary(b, -eb);
+        const real = validNumber(scaleBinary(-normalizedB / (2 * scaledA), eb - ea), "Root") || 0;
+        const imaginary = validNumber(scaleBinary(Math.sqrt(-discriminant) / Math.abs(2 * scaledA), scale - ea), "Root");
+        return { kind: "roots", exact: false, precision: "binary64", degree: 2, ...reported, roots: [{ real, imaginary }, { real, imaginary: -imaginary }] };
     }
     if (discriminant === 0) {
-        const real = validNumber(-b / (2 * a), "Root");
-        return { kind: "roots", exact: false, precision: "binary64", degree: 2, discriminant, roots: [{ real, imaginary: 0, multiplicity: 2 }] };
+        const real = validNumber(scaleBinary(-scaledB / (2 * scaledA), scale - ea), "Root");
+        return { kind: "roots", exact: false, precision: "binary64", degree: 2, ...reported, roots: [{ real, imaginary: 0, multiplicity: 2 }] };
     }
-    const q = -0.5 * (b + Math.sign(b || 1) * Math.sqrt(discriminant));
-    const first = validNumber(q / a, "Root"), second = validNumber(c / q, "Root");
-    return { kind: "roots", exact: false, precision: "binary64", degree: 2, discriminant, roots: [{ real: first, imaginary: 0 }, { real: second, imaginary: 0 }] };
+    const q = -0.5 * (scaledB + Math.sign(b || 1) * Math.sqrt(discriminant));
+    const first = validNumber(scaleBinary(q / scaledA, scale - ea), "Root");
+    const second = validNumber(scaleBinary(scaledC / q, ec - scale), "Root");
+    return { kind: "roots", exact: false, precision: "binary64", degree: 2, ...reported, roots: [{ real: first, imaginary: 0 }, { real: second, imaginary: 0 }] };
 }
 export function numericalRoot(expression, lower, upper, tolerance = 1e-10, maxIterations = 100) {
     options(tolerance, maxIterations);
@@ -59,12 +72,18 @@ export function numericalRoot(expression, lower, upper, tolerance = 1e-10, maxIt
         return { kind: "number", exact: false, precision: "binary64", method: "bisection", value: b, residual: 0, converged: true, iterations: 0, tolerance };
     if (Math.sign(fa) === Math.sign(fb))
         throw new NumericError("NOT_BRACKETED", "Endpoint function values must have opposite signs");
+    const initialResidual = Math.max(Math.abs(fa), Math.abs(fb));
     let middle = a, fm = fa, iterations = 0;
     for (; iterations < maxIterations; iterations++) {
-        middle = a + (b - a) / 2;
+        middle = a < 0 && b > 0 ? (a + b) / 2 : a + (b - a) / 2;
         fm = f(middle);
-        if (Math.abs(fm) <= tolerance || (b - a) / 2 <= tolerance || middle === a || middle === b) {
-            return { kind: "number", exact: false, precision: "binary64", method: "bisection", value: validNumber(middle, "Root"), residual: validNumber(Math.abs(fm), "Residual"), bracket: [a, b], converged: middle !== a && middle !== b || Math.abs(fm) <= tolerance, iterations: iterations + 1, tolerance };
+        const residual = Math.abs(fm);
+        const converged = residual <= tolerance;
+        const growing = (b - a) / 2 <= tolerance && residual > initialResidual;
+        if (converged || growing || middle === a || middle === b) {
+            return { kind: "number", exact: false, precision: "binary64", method: "bisection", value: middle,
+                residual, bracket: [a, b], converged, iterations: iterations + 1, tolerance,
+                ...(!converged && growing ? { warnings: ["Residual grew across a narrow bracket. Check for a discontinuity."] } : {}) };
         }
         if (Math.sign(fm) === Math.sign(fa)) {
             a = middle;

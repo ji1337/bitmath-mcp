@@ -141,7 +141,7 @@ Set `strict: true` on the following tools when defaults could change the interpr
 
 Use `virtual_address`, `relative_virtual_address` or `file_offset` for `valueKind`. The tool checks the declared kind against the conversion direction. `file_rva` maps only the file-backed range of the supplied section.
 
-For `relative_target`, supply the address immediately after the instruction. Use `signed_displacement` for a signed value or `raw_bits` for an encoded pattern. Raw bits always require `displacementWidth`. The address and displacement can have different widths.
+For `relative_target`, supply the address immediately after the instruction. Use `signed_displacement` for a signed value or `raw_bits` for an encoded pattern. Supply `displacementWidth` for raw bits and for nonnegative values with a `0x`, `0b` or `0o` prefix. The address and displacement can have different widths.
 
 > [!IMPORTANT]
 > `ok` means the calculation completed. `valid` tells you whether the supplied constraints passed. The caller is responsible for verifying the source data.
@@ -208,10 +208,15 @@ The compact response contains `"values": ["0x20","0x28","0x30","0x38"]`. Ranges 
 
 - Integer `/` requires an exact quotient. `div(a, b)` truncates toward zero. `%` follows the dividend's sign. `**` means power and `^` means XOR.
 - Bitwise operators bind tighter than comparisons. Signed fixed-width `>>` performs an arithmetic shift and `>>>` a logical shift. Use `sext`, `zext`, `mask`, `popcount` and `bit_length` for bit operations. `rol`, `ror`, `ashr` and `lshr` require a width.
+- In signed fixed-width expressions, direct operands of `&`, `|`, `^` and `~` may use a full-width hexadecimal, binary or octal pattern. For example, `x & 0x80000000` tests the sign bit at width 32. The result includes a warning when the pattern is interpreted as negative. Arithmetic and decimal inputs retain signed range checks.
 - Use `trace: true` to inspect the parsed expression and up to 32 intermediate operations. Compact integer output accepts `decimal`, `hex` or `binary` for `radix`. Standard output preserves padded raw bits.
 - Limits are 4096 characters, 256 tokens and 64 nesting levels per formula, 64 named steps per request and 256 inputs per batch. Fixed widths range from 1 to 1024 bits.
 
 </details>
+
+### Numerical results
+
+For determinants, `belowTolerance` flags small pivots while nonzero pivots still contribute to the result. Inversion and solving reject pivots at or below the threshold. Bisection assumes a continuous function and reports convergence only when the absolute residual meets `tolerance`. Quadratic results omit the discriminant if its original magnitude falls outside binary64 range.
 
 ## Toolsets
 
