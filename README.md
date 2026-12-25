@@ -372,7 +372,7 @@ The compact response contains `"values": ["0x20","0x28","0x30","0x38"]`. Ranges 
 
 </details>
 
-### Check fixed-width identities (opt-in, v0.8.0 checkout)
+### Check fixed-width identities (opt-in, v0.9.0 checkout)
 
 Use the [local checkout](#quick-start) and set `MATH_MCP_TOOLSETS=default,symbolic` for the server. The npm examples above pin an earlier version. These tools compare final integer words under explicit wrapping arithmetic. They do not compare intermediate overflows, CPU flags or C undefined behavior.
 
@@ -394,9 +394,17 @@ This identity is verified in 97 assignments. For sums of independent bitwise con
 | `unknown` | The budget ran out. Equivalence is undecided. |
 | `unsupported` | An operation lies outside the supported integer subset. |
 
-`expression_simplify` takes the same word settings and one `expression` instead of `left` and `right`. It folds constants, applies local identities and checks a small set of shorter forms. `unchanged` means no reduction was found. No minimality guarantee is made.
+`expression_simplify` takes the same word settings and one `expression` instead of `left` and `right`. It folds constants, reconstructs masked linear combinations and simplifies repeated subexpressions. For example, the following reduces to `3 * x + 3 * y + 7 * z + 2`.
 
-Use integer literals, names, parentheses and `+ - * & | ^ ~`. Both tools require `width`, `signed` and `overflow: "wrap"`. The assignment limit defaults to 16,384 and can be set up to 65,536. A separate limit on evaluated nodes can reduce it. Input errors such as out-of-range literals still fail the call.
+```json
+{ "width": 16, "signed": false, "overflow": "wrap", "expression": "3*(x^y)+6*(x&y)+7*z+2" }
+```
+
+Use integer literals, names, parentheses, `+ - * & | ^ ~` and literal shift counts. `>>` uses the declared signedness and `>>>` always shifts logically. Both tools require `width`, `signed` and `overflow: "wrap"`. Built-in checks default to 16,384 assignments, with a maximum of 65,536 and a separate node budget. Reconstruction considers up to 12 variables within that budget. `unchanged` does not imply minimality.
+
+**Optional Z3** · Set the server environment variable `BITMATH_Z3_PATH` to the absolute path of a trusted Z3 executable. Add `"solver": "z3"` to use it for equivalence or one final simplification check. A counterexample must replay locally. An inconclusive solver result leaves the original intact. The solver has a two-second timeout and runs synchronously. The npm package does not bundle Z3.
+
+The independent TypeScript implementation draws on [GAMBA](https://doi.org/10.1109/EuroSPW59978.2023.00053) for subexpression substitution and [Skees (2024)](https://arxiv.org/abs/2406.10016) for position-dependent masks.
 
 ### Numerical results
 

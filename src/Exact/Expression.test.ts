@@ -3,6 +3,71 @@ import { evaluateExpression } from "./Expression.js";
 import { expressionEquivalence, expressionSimplify } from "./Symbolic.js";
 
 describe("word expression proofs", () => {
+    it("reconstructs masked coefficients, offsets and sums with several inputs", () => {
+        const options = { signed: false, width: 32, overflow: "wrap" } as const;
+        const examples = [
+            ["3*(x^y) + 6*(x&y) + 5*z + 7", "3*x + 3*y + 5*z + 7"],
+            ["(x & 0x0f) + (x & 0x30) + (x & 0xc0)", "x & 255"],
+            ["((x|y) - (x&y)) + 2*(x&y) + z", "x+y+z"],
+            ["x + 0x55 - 2*(x & 0x55)", "x ^ 0x55"],
+            ["(x ^ y) + ((x & y) << 1)", "x + y"],
+            ["(x&y) + (x|y) - 3*x - 3*y", "0 - 2*x - 2*y"]
+        ];
+        for (const [input, reference] of examples) {
+            const result = expressionSimplify(input, options, 16384);
+            expect(result, input).toMatchObject({ changed: true, verified: true });
+            if (!("after" in result)) throw new Error("Missing expression");
+            expect(result.after.nodes).toBeLessThan(result.before.nodes);
+            expect(expressionEquivalence(result.expression, reference, options, 16384)).toMatchObject({ equivalent: true });
+        }
+    });
+
+    it("uses the same substitution for repeated words without capturing caller names", () => {
+        const options = { signed: false, width: 32, overflow: "wrap" } as const;
+        expect(expressionSimplify("((x*y) ^ _word0) + 2*((y*x) & _word0)", options, 4096))
+            .toMatchObject({ method: "substitution", verified: true, after: { nodes: 5 } });
+        expect(expressionSimplify("((x ^ y) + 2 * (x & y)) * z", options, 4096))
+            .toMatchObject({ method: "subexpressions", verified: true, after: { nodes: 5 } });
+        expect(expressionSimplify("(x * y) - (y * x)", options, 4096))
+            .toMatchObject({ verified: true, expression: "0" });
+        expect(expressionEquivalence("x << y", "x", options, 100)).toMatchObject({ status: "unsupported" });
+        expect(expressionEquivalence("x >>> 32", "0", options, 4)).toMatchObject({ status: "unknown" });
+        expect(expressionEquivalence("x << 32", "0", options, 64)).toMatchObject({ status: "verified" });
+    });
+
+    it("replays generated reductions independently for every byte and both signednesses", () => {
+        for (const signed of [false, true]) {
+            const options = { signed, width: 8, overflow: "wrap" } as const;
+            for (const input of ["5*(x&0x55)+5*(x&0xaa)+3", "(x&0x01)+(x&0x80)+(x&0x20)", "x+85-2*(x&85)"]) {
+                const reduced = expressionSimplify(input, options, 512);
+                expect(reduced, input).toMatchObject({ verified: true });
+                if (!("expression" in reduced)) throw new Error("Missing reduction");
+                for (let i = 0; i < 256; i++) {
+                    const x = signed && i >= 128 ? i - 256 : i;
+                    const args = { ...options, domain: "fixed_width_integer", variables: { x } } as const;
+                    const result = evaluateExpression(reduced.expression, args);
+                    const expected = input.startsWith("5") ? 5*i+3 : input.startsWith("(") ? i & 0xa1 : i ^ 85;
+                    expect(result).toMatchObject({ bits: { hexadecimal: "0x" + (expected & 255).toString(16).padStart(2, "0") } });
+                }
+            }
+        }
+    });
+
+    it.runIf(process.env.BITMATH_Z3_PATH)("checks signed shifts and non-linear identities with the configured Z3 executable", () => {
+        const options = { signed: true, width: 5, overflow: "wrap" } as const;
+        const proof = (left: string, right: string) => expressionEquivalence(left, right, options, 1, "z3");
+        expect(proof("x*(y+z)", "x*y + x*z")).toMatchObject({ verified: true, method: "z3" });
+        expect(proof("x >> 32", "x >> 4")).toMatchObject({ verified: true });
+        expect(proof("x >>> 32", "0")).toMatchObject({ verified: true });
+        expect(proof("x >> 1", "x >>> 1")).toMatchObject({ status: "counterexample", equivalent: false });
+        expect(proof("x & 1", "x")).toMatchObject({ status: "counterexample" });
+        expect(expressionSimplify("((x+y) ^ z) + 2*((x+y) & z)", options, 512, "z3"))
+            .toMatchObject({ changed: true, verified: true, verification: "z3" });
+        expect(expressionSimplify("x*(y+z)-x*y-x*z", options, 8, "z3"))
+            .toMatchObject({ changed: true, verified: true, expression: "0", method: "z3" });
+        expect(expressionSimplify("x & (x-1)", options, 2, "z3"))
+            .toMatchObject({ changed: false, verified: false });
+    });
     it("exhausts all pairs for general expressions and handles signed boundary patterns", () => {
         const options = { signed: true, width: 4, overflow: "wrap" } as const;
         expect(expressionEquivalence("x*y", "y*x", options, 256)).toMatchObject({

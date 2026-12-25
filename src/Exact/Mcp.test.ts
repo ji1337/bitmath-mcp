@@ -264,6 +264,22 @@ describe("MCP exact tools", () => {
         expect(await errorOf(client, name, { ...options, expression: "0 * 256" })).toMatchObject({ code: "OUT_OF_RANGE" });
     });
 
+    it("keeps the solver path server-side and returns verified semi-linear reductions", async () => {
+        const client = await connectedClient("symbolic");
+        const name = "expression_simplify";
+        const args = { width: 16, signed: false, overflow: "wrap", expression: "3*(x^y)+6*(x&y)+7*z+2" };
+        const result = await client.callTool({ name, arguments: args });
+        expect(result.structuredContent).toMatchObject({ status: "verified", method: "semilinear",
+            expression: "3 * x + 3 * y + 7 * z + 2" });
+        expect(await errorOf(client, name, { ...args, solver: "z3", path: "other" })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        if (process.env.BITMATH_Z3_PATH) {
+            const result = await client.callTool({ name, arguments: { ...args, solver: "z3" } });
+            expect(result.structuredContent).toMatchObject({ changed: true, verification: "z3" });
+        } else {
+            expect(await errorOf(client, name, { ...args, solver: "z3" })).toMatchObject({ code: "SOLVER_UNAVAILABLE" });
+        }
+    });
+
     it("selects toolsets and keeps every parameter schema inline", async () => {
         const all = (await (await connectedClient("all")).listTools()).tools;
         const names = all.map((tool) => tool.name);

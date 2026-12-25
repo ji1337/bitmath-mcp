@@ -1,5 +1,7 @@
 import { type Ast, evaluateWord, isStepName, parseExpression, show } from "./Expression.js";
 import { formatBits, NumericError, rawBits } from "./Numeric.js";
+import { abstractWords, synthesize } from "./WordSynthesis.js";
+import { proveWithZ3 } from "./WordSolver.js";
 
 type Options = { width: number; signed: boolean; overflow: "wrap" };
 type Shape = "constant" | "bitwise" | "additive" | "general";
@@ -29,6 +31,13 @@ function inspect(text: string, options: Options): Info {
             const shape = visit(node.child);
             return node.op === "-" && shape === "bitwise" ? "additive" : shape;
         }
+        if (["<<", ">>", ">>>"].includes(node.op)) {
+            if (node.right.type !== "literal") throw new NumericError("UNSUPPORTED", "Shifts require a literal count");
+            const shape = visit(node.left);
+            visit(node.right);
+            if (shape === "constant") return shape;
+            return node.op === "<<" && shape !== "general" ? "additive" : "general";
+        }
         if (!["+", "-", "*", "&", "|", "^"].includes(node.op)) throw new NumericError("UNSUPPORTED", `Unsupported operator: ${node.op}`);
         const a = visit(node.left), b = visit(node.right);
         if (a === "constant" && b === "constant") return "constant";
@@ -54,7 +63,7 @@ function unsupported(error: unknown) {
     return { status: "unsupported", equivalent: null, verified: false, reason: error.message } as const;
 }
 
-export function expressionEquivalence(left: string, right: string, options: Options, maxCases: number) {
+export function expressionEquivalence(left: string, right: string, options: Options, maxCases: number, solver?: "z3") {
     const { width, signed } = options;
     const base = { kind: "expression_equivalence", ...options };
     let a: Info, b: Info;
@@ -63,6 +72,7 @@ export function expressionEquivalence(left: string, right: string, options: Opti
     const names = [...new Set([...a.names, ...b.names])].sort();
     const warnings = [...new Set([...a.warnings, ...b.warnings])];
     const facts = { ...base, variables: names, left: summary(a), right: summary(b), ...(warnings.length ? { warnings } : {}) };
+    if (solver === "z3") return { ...facts, method: "z3", ...proveWithZ3(a.ast, b.ast, names, options) };
     if (show(a.ast) === show(b.ast)) {
         return { ...facts, status: "verified", equivalent: true, verified: true, method: "identical_ast", checked: 0 };
     }
@@ -132,6 +142,12 @@ function reduce(info: Info, { width, signed }: Options): Ast {
             return { node: { ...node, child: a.node } };
         }
         const op = node.op, bitwise = ["&", "|", "^"].includes(op);
+        if (op === "<<" || op === ">>" || op === ">>>") {
+            const a = visit(node.left);
+            if (a.value !== undefined) return folded();
+            // Shift counts have their own range, independent of the operand width.
+            return { node: { ...node, left: a.node } };
+        }
         const a = visit(node.left, bitwise), b = visit(node.right, bitwise);
         if (a.value !== undefined && b.value !== undefined) return folded();
         if (show(a.node) === show(b.node)) {
@@ -151,54 +167,133 @@ function reduce(info: Info, { width, signed }: Options): Ast {
     return visit(info.ast).node;
 }
 
-export function expressionSimplify(expression: string, options: Options, maxCases: number) {
+export function expressionSimplify(expression: string, options: Options, maxCases: number, solver?: "z3") {
     const base = { kind: "expression_simplify", ...options };
     let info: Info;
     try { info = inspect(expression, options); }
     catch (error) { return { ...base, ...unsupported(error) }; }
     const facts = { ...base, before: summary(info), variables: info.names,
         ...(info.warnings.length ? { warnings: info.warnings } : {}) };
-    let best = expression, after = info, method = "unchanged";
-    const reduced = show(reduce(info, options));
-    try {
-        const simplified = inspect(reduced, options);
-        if (simplified.nodes < info.nodes) {
+    const budget = Math.min(maxCases, Math.floor(1_000_000 / (2 * info.nodes)));
+    let checked = 0, exhausted = false;
+    let deferred: { text: string; result: Info } | undefined;
+    const cache = new Map<string, Ast>();
+    // Reject oversized or out-of-range generated expressions. Errors in the
+    // original expression have already been reported above.
+    function generated(text: string) {
+        try { return inspect(text, options); }
+        catch (e) { if (e instanceof NumericError) return undefined; throw e; }
+    }
+    function attempt(source: string, original: Info) {
+        let best = source, after = original, method = "unchanged";
+        const reduced = show(reduce(original, options));
+        const simplified = generated(reduced);
+        if (simplified && simplified.nodes < after.nodes) {
             best = reduced;
             after = simplified;
             method = "identities";
         }
-    } catch (error) {
-        // Parenthesizing the result may exceed the original parser limits.
-        if (!(error instanceof NumericError) || error.code !== "EXPRESSION_TOO_COMPLEX") throw error;
+        if (after.nodes <= 1) return { best, after, method };
+        const abstract = after.shape === "general" ? abstractWords(after.ast, after.names) : undefined;
+        const outer = abstract?.count ? generated(show(abstract.outer)) : undefined;
+        const target = outer && outer.nodes > 1 ? outer : after;
+        const text = target === outer ? show(target.ast) : best;
+        const [x, y] = target.names;
+        const zeros = Object.fromEntries(target.names.map(name => [name, "0"]));
+        const offset = evaluateWord(target.ast, options.width, options.signed, zeros).value;
+        // Abstract words can be correlated in the original expression. For
+        // example, distributivity can make a difference of products constant.
+        if (solver && original === info && target === outer) {
+            const origin = Object.fromEntries(info.names.map(name => [name, "0"]));
+            const value = String(evaluateWord(info.ast, options.width, options.signed, origin).value);
+            const result = generated(value);
+            if (result && result.nodes < info.nodes) deferred = { text: value, result };
+        }
+        const forms = [String(offset), ...target.names];
+        if (target.names.length === 2 && target.nodes > 3) {
+            forms.push(...["+", "-", "^", "&", "|"].map(op => `${x} ${op} ${y}`), `${y} - ${x}`);
+        }
+        if (target.names.length > 2 && 2 * target.names.length - 1 < target.nodes) {
+            for (const op of ["+", "^", "&", "|"]) forms.push(target.names.join(` ${op} `));
+        }
+        function tryForm(form: string, synthesized: boolean) {
+            const candidate = generated(form);
+            if (!candidate || candidate.nodes >= target.nodes) return;
+            const restored = target === outer && abstract ? show(abstract.restore(candidate.ast)) : form;
+            const result = generated(restored);
+            if (!result || result.nodes >= after.nodes) return;
+            if (checked >= budget) { exhausted = true; return; }
+            const proof = expressionEquivalence(text, form, options, budget - checked);
+            if (!("checked" in proof)) return;
+            checked += proof.checked;
+            if (proof.status === "unknown") {
+                exhausted = true;
+                // Save one unresolved whole-expression proposal. Do not launch
+                // a separate solver process for every intermediate rewrite.
+                if (solver && original === info && !deferred) deferred = { text: restored, result };
+            }
+            if (!proof.verified) return;
+            best = restored;
+            after = result;
+            method = target === outer ? "substitution" : synthesized ? "semilinear" : proof.method;
+        }
+        for (const form of forms) {
+            tryForm(form, false);
+            if (after.nodes === 1 || checked >= budget) break;
+        }
+        if (target.shape !== "general" && after.nodes > 3 && checked < budget) {
+            // Reserve half the remaining assignments to verify the reconstruction.
+            const synthesis = synthesize(target.ast, target.names, options, Math.floor((budget - checked) / 2));
+            if (synthesis) {
+                checked += synthesis.cases;
+                for (const form of synthesis.forms) tryForm(form, true);
+            } else exhausted = true;
+        }
+        return { best, after, method };
     }
 
-    // Try short expressions, but accept one only after a full proof against
-    // the original. Share the evaluation budget across unsuccessful attempts.
-    const [x, y] = info.names;
-    const zeros = Object.fromEntries(info.names.map(name => [name, "0"]));
-    const offset = evaluateWord(info.ast, options.width, options.signed, zeros).value;
-    const forms = [String(offset), ...info.names];
-    if (info.names.length === 2 && after.nodes > 3) {
-        forms.push(...["+", "-", "^", "&", "|"].map(op => `${x} ${op} ${y}`), `${y} - ${x}`);
+    // Try the whole expression first. When it mixes bit positions, simplify
+    // maximal children independently, then revisit the parent. Memoize equal
+    // subtrees and retain only replacements with fewer AST nodes.
+    function local(node: Ast): Ast {
+        if (node.type === "literal" || node.type === "variable" || checked >= budget) return node;
+        const key = show(node);
+        const hit = cache.get(key);
+        if (hit) return hit;
+        const part = generated(key);
+        if (!part || part.nodes <= 3) return node;
+        const result = optimize(key, part).after.ast;
+        cache.set(key, result);
+        return result;
     }
-    const budget = Math.min(maxCases, Math.floor(1_000_000 / (info.nodes + 3)));
-    let checked = 0, exhausted = false;
-    for (const form of forms) {
-        if (after.nodes <= 1 || (after.nodes <= 3 && form.includes(" "))) break;
-        if (form.startsWith("-") && after.nodes <= 2) continue;
-        if (checked >= budget) { exhausted = true; break; }
-        const proof = expressionEquivalence(expression, form, options, budget - checked);
-        if (!("checked" in proof)) continue;
-        checked += proof.checked;
-        if (proof.status === "unknown") exhausted = true;
+    function optimize(text: string, input: Info) {
+        const first = attempt(text, input);
+        const { ast, shape, nodes } = first.after;
+        if (shape !== "general" || nodes <= 3 || checked >= budget) return first;
+        let rebuilt: Ast;
+        if (ast.type === "unary") rebuilt = { ...ast, child: local(ast.child) };
+        else if (ast.type === "binary") rebuilt = { ...ast, left: local(ast.left), right: local(ast.right) };
+        else return first;
+        const next = show(rebuilt), parsed = generated(next);
+        if (!parsed || parsed.nodes >= nodes) return first;
+        return { ...attempt(next, parsed), method: "subexpressions" };
+    }
+    let { best, after, method } = optimize(expression, info);
+    if (solver === "z3" && best === expression && deferred) {
+        const proof = proveWithZ3(info.ast, deferred.result.ast, info.names, options);
         if (proof.verified) {
-            best = form;
-            after = inspect(best, options);
-            method = proof.method;
-            break;
+            best = deferred.text;
+            after = deferred.result;
+            method = "z3";
+        } else if (proof.status === "unknown") {
+            return { ...facts, ...proof, changed: false, expression, method: "z3", checked };
         }
+    } else if (solver === "z3" && best !== expression) {
+        const proof = proveWithZ3(info.ast, after.ast, info.names, options);
+        if (!proof.verified) return { ...facts, ...proof, changed: false, expression, rejectedExpression: best, method: "z3", checked };
     }
     const changed = best !== expression;
     return { ...facts, status: changed ? "verified" : "unchanged", expression: best, changed,
-        verified: changed, method, checked, after: summary(after), budgetExhausted: exhausted };
+        ...(solver && changed ? { verification: solver } : {}),
+        verified: changed, method, checked, after: summary(after), budgetExhausted: exhausted || checked >= budget && !changed };
 }
