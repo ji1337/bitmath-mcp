@@ -540,6 +540,12 @@ function show(node) {
     return `(${show(node.left)} ${node.op} ${show(node.right)})`;
 }
 function validateOptions(options) {
+    if (options.domain !== "fixed_width_integer" && (options.signed !== undefined || (options.overflow && options.overflow !== "error"))) {
+        throw new NumericError("INVALID_ARGUMENTS", "signed, wrap and saturate require domain fixed_width_integer");
+    }
+    if (options.width !== undefined && !["fixed_width_integer", "bitvector", "bigint"].includes(options.domain)) {
+        throw new NumericError("INVALID_ARGUMENTS", "width requires an integer or bitvector domain");
+    }
     if (options.domain !== "decimal" && (options.precision !== undefined || options.rounding !== undefined)) {
         throw new NumericError("INVALID_ARGUMENTS", "precision and rounding require the decimal domain");
     }

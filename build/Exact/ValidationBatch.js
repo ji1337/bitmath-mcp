@@ -5,6 +5,8 @@ const targets = [
     "relative_target", "rva_va", "file_rva", "align_address", "indexed_address", "pointer_convert"
 ];
 function readScalar(result, path) {
+    if (path === "ok" || path.split(".")[0] === "inputValidation")
+        return undefined;
     for (const part of path.split(".")) {
         if (!result || typeof result !== "object" || !Object.hasOwn(result, part))
             return undefined;
@@ -22,8 +24,9 @@ export function registerValidationBatch(add, invoke) {
             .optional().describe("Compare up to 16 scalar paths with literals or {item,path} from a prior passing item (zero-based). Required unless the tool returns valid.")
     }).strict();
     add("validate_batch", "Check binary data across tools. Overall valid requires all items to pass. Numeric strings and numbers compare distinctly. No nested batches.", {
-        items: z.array(item).min(1).max(32)
-    }, ({ items }) => {
+        items: z.array(item).min(1).max(32),
+        output: z.enum(["standard", "compact"]).optional().describe("Compact lists failures and diagnostics only, retaining the original item indices")
+    }, ({ items, output }) => {
         const passedValues = new Map();
         const results = items.map(({ tool, args, expected }, index) => {
             const error = (code, message) => ({ index, tool, ok: false, valid: false, error: { code, message } });
@@ -52,6 +55,21 @@ export function registerValidationBatch(add, invoke) {
             if (valid)
                 passedValues.set(index, result);
             const { warnings, informationLoss, overflowed, rounded, inputValidation, exact } = result;
+            if (output === "compact") {
+                const validation = inputValidation;
+                const evidence = validation && (validation.declaredSource || validation.defaults || validation.derived || validation.unchecked);
+                const diagnostics = warnings || informationLoss || overflowed || rounded || evidence || exact === false;
+                if (valid && !diagnostics)
+                    return { index, ok: true, valid, omit: true };
+                const failedFields = Array.isArray(result.fields)
+                    ? result.fields.filter(f => f.valid === false).map(f => f.name) : undefined;
+                return { index, tool, ok: true, valid, checks: checks.filter(check => !check.passed),
+                    toolValid: result.valid, toolChecks: Array.isArray(result.checks) ? result.checks.filter(check => !check.passed) : undefined,
+                    warnings, informationLoss, overflowed, rounded, exact, ...(evidence ? { inputValidation } : {}),
+                    ...(result.valid === false ? { failedFields, sizeAligned: result.sizeAligned, reason: result.reason,
+                        counterexample: result.counterexample, expected: result.expected, value: result.value,
+                        distance: result.distance, maxUlps: result.maxUlps } : {}) };
+            }
             return { index, tool, ok: true, valid, checks, toolValid: result.valid, toolChecks: result.checks,
                 warnings, informationLoss, overflowed, rounded, inputValidation, exact,
                 ...(result.valid === false ? { failure: result } : {}) };
@@ -59,6 +77,8 @@ export function registerValidationBatch(add, invoke) {
         const passed = results.filter(r => r.valid).length;
         const errors = results.filter(r => !r.ok).length;
         return { kind: "validation_batch", valid: passed === results.length, passed, errors,
-            mismatches: results.length - passed - errors, results };
+            mismatches: results.length - passed - errors,
+            ...(output === "compact" ? { output, count: items.length } : {}),
+            results: results.filter(result => !("omit" in result)) };
     });
 }

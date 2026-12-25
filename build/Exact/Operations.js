@@ -53,6 +53,9 @@ export function fixedWidthCalculate(operation, leftText, rightText, width, signe
 export function fixedWidthConvert(valueText, sourceWidth, sourceSigned, targetWidth, targetSigned, mode, overflow) {
     const source = requireInRange(parseInteger(valueText), sourceWidth, sourceSigned);
     requireWidth(targetWidth);
+    if (mode !== "value" && overflow !== "error") {
+        throw new NumericError("INVALID_ARGUMENTS", "Only value casts support wrap or saturate");
+    }
     const sourceBits = rawBits(source, sourceWidth);
     if (mode === "reinterpret") {
         if (targetWidth !== sourceWidth)
@@ -82,6 +85,18 @@ export function bitvectorCalculate(operation, valueText, width, otherText, count
     requireWidth(width);
     const value = requireInRange(parseInteger(valueText), width, false);
     const mask = modulus(width) - 1n;
+    const slice = operation === "extract" || operation === "insert";
+    if (otherText !== undefined && !["and", "or", "xor", "insert"].includes(operation)) {
+        throw new NumericError("INVALID_ARGUMENTS", `${operation} does not take other`);
+    }
+    if (count !== undefined && !["shift_left", "shift_right", "arithmetic_shift_right", "rotate_left", "rotate_right"].includes(operation)) {
+        throw new NumericError("INVALID_ARGUMENTS", `${operation} does not take count`);
+    }
+    if (start !== undefined && !slice && !["set", "clear", "toggle", "test"].includes(operation)) {
+        throw new NumericError("INVALID_ARGUMENTS", `${operation} does not take start`);
+    }
+    if (length !== undefined && !slice)
+        throw new NumericError("INVALID_ARGUMENTS", `${operation} does not take length`);
     let result;
     if (operation === "and" || operation === "or" || operation === "xor") {
         if (otherText === undefined)

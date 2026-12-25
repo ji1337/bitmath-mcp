@@ -31,7 +31,7 @@
 npx -y bitmath-mcp
 ```
 
-服务启动后会等待标准输入中的 MCP 消息。日常使用时，由客户端按下面的配置自动启动即可。示例固定使用 `0.4.0`，升级时请更新版本号。
+服务启动后会等待标准输入中的 MCP 消息。日常使用时，由客户端按下面的配置自动启动即可。示例固定使用 `0.7.0`，升级时请更新版本号。
 
 ### Codex
 
@@ -40,7 +40,7 @@ npx -y bitmath-mcp
 ```toml
 [mcp_servers.bitmath-mcp]
 command = "npx"
-args = ["-y", "bitmath-mcp@0.4.0"]
+args = ["-y", "bitmath-mcp@0.7.0"]
 startup_timeout_sec = 60
 # env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
@@ -55,7 +55,7 @@ startup_timeout_sec = 60
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "bitmath-mcp@0.4.0"]
+      "args": ["-y", "bitmath-mcp@0.7.0"]
     }
   }
 }
@@ -115,7 +115,7 @@ npm ci
 
 ### 批量变换字节与核对校验值
 
-以下三个工具从 v0.5.0 起加入 `integer` 分组。如果客户端仍固定使用 v0.4.0，可按上面的本地安装说明运行新版。
+以下三个工具属于 `integer` 分组。
 
 `byte_transform` 最多按顺序执行 16 步，输入上限为 4096 字节。下面先将每组两个字节对调，再清除各字节的最高位。
 
@@ -145,7 +145,7 @@ npm ci
 
 ### 从观测数据推断结构体布局
 
-以下功能可在 v0.6.0 本地版本中使用。`struct_layout` 接受字段名、字节大小和已知偏移。如果偏移未知，必须提供字段对齐值，工具会在前面所有字段的末尾按此对齐值推断位置。
+`struct_layout` 接受字段名、字节大小和已知偏移。如果偏移未知，必须提供字段对齐值，工具会在前面所有字段的末尾按此对齐值推断位置。
 
 ```json
 {
@@ -172,7 +172,7 @@ npm ci
 
 ### SIMD 整数通道、ULP 距离与 ABI 布局
 
-以下三个工具可在 v0.7.0 本地版本中使用，也支持放进 `validate_batch` 交叉核对。
+以下三个工具都支持放进 `validate_batch` 交叉核对。
 
 **`simd_lanes`** 将寄存器最低位所在的通道记为 0。`split` 接收无符号寄存器位模式，`pack` 接收按声明的符号解释的整数数组。双操作数计算允许两种表示混用。
 
@@ -218,6 +218,19 @@ npm ci
 ```
 
 只调用已启用的工具，支持严格模式的工具会自动开启它。每项必须有自身的 `valid` 或提供 `expected`。比较保留 JSON 类型，引用只能指向前面通过的项，下标从 0 开始。请查看整体 `valid`、出错数 `errors` 和不匹配数 `mismatches`，再逐项核对详情。
+
+### 减少长结果的上下文占用
+
+以下工具可传入 `"output": "compact"`，省略该参数时保留标准输出。
+
+| 工具 | 精简结果 |
+| --- | --- |
+| `bytes_to_int_array` | 按内存顺序返回十进制字符串，共享位宽、符号和字节序 |
+| `simd_lanes` | 十进制通道数组、完整寄存器位、溢出位置及溢出前的值 |
+| `float_scan` | 相同原始位只显示一次，保留所有下标，区分正负零及不同 NaN 载荷 |
+| `validate_batch` | 返回计数、失败项和诊断信息，保留原下标，省略无警告且无需补充说明的成功项 |
+
+`evaluate` 沿用 `"format": "compact"`。只有 `fixed_width_integer` 使用 `signed` 和算术溢出策略。给 `bigint` 传位宽只影响位函数，不会限制算术结果。批量验证请比较实际计算字段，不能用 `ok` 或 `inputValidation` 代替。
 
 ## 一次完成多步计算
 

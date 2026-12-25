@@ -41,6 +41,7 @@ function compact(results, options, radix) {
                 ...(result.warnings ? { warnings: result.warnings } : {}),
                 ...(result.overflowed ? { overflowed: true } : {}),
                 ...(result.bitsDiscarded ? { bitsDiscarded: true } : {}),
+                ...("underflow" in result && result.underflow ? { underflow: result.underflow } : {}),
                 ...(result.informationLoss ? { informationLoss: true } : {}),
                 ...("rounded" in result && result.rounded ? { rounded: true } : {}),
                 ...(result.parsed ? { parsed: result.parsed, intermediates: result.intermediates } : {})

@@ -39,7 +39,7 @@ Install [Node.js LTS](https://nodejs.org/) with npm. Run the latest version from
 npx -y bitmath-mcp
 ```
 
-The server waits for MCP messages on **stdio**. For normal use, let your client start it with one of the configurations below. The first launch downloads the package and dependencies. The examples pin `0.4.0` so you can choose when to upgrade.
+The server waits for MCP messages on **stdio**. For normal use, let your client start it with one of the configurations below. The first launch downloads the package and dependencies. The examples pin `0.7.0` so you can choose when to upgrade.
 
 ### Codex
 
@@ -48,7 +48,7 @@ Add this table to [`~/.codex/config.toml`](https://developers.openai.com/codex/m
 ```toml
 [mcp_servers.bitmath-mcp]
 command = "npx"
-args = ["-y", "bitmath-mcp@0.4.0"]
+args = ["-y", "bitmath-mcp@0.7.0"]
 startup_timeout_sec = 60
 # env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
@@ -63,7 +63,7 @@ startup_timeout_sec = 60
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "bitmath-mcp@0.4.0"]
+      "args": ["-y", "bitmath-mcp@0.7.0"]
     }
   }
 }
@@ -79,7 +79,7 @@ startup_timeout_sec = 60
   "mcp": {
     "bitmath-mcp": {
       "type": "local",
-      "command": ["npx", "-y", "bitmath-mcp@0.4.0"]
+      "command": ["npx", "-y", "bitmath-mcp@0.7.0"]
     }
   }
 }
@@ -139,7 +139,7 @@ Here `valid` is `true`. When a supplied representation disagrees, inspect `check
 
 ### Transform and verify bytes
 
-The following three tools are in the `integer` group starting in v0.5.0. Use a local checkout if your client is pinned to v0.4.0.
+These tools belong to the `integer` group.
 
 `byte_transform` applies up to 16 steps to 4,096 bytes in memory order. For example, swap the two bytes in each word, then clear the high bit of each byte.
 
@@ -192,7 +192,7 @@ The offset meets the alignment requirement, but the field ends at exclusive offs
 
 ### Reconstruct a structure from observations
 
-The following tools are available in the v0.6.0 checkout. For `struct_layout`, give each field a name and a byte size. Supply its observed offset or an explicit alignment for placing it after all preceding fields.
+For `struct_layout`, give each field a name and a byte size. Supply its observed offset or an explicit alignment for placing it after all preceding fields.
 
 ```json
 {
@@ -219,7 +219,7 @@ This gives a normal value, negative zero and a quiet NaN. The NaN retains its si
 
 ### Compute integer lanes, ULP distance and ABI layout
 
-These three tools are available in the v0.7.0 checkout and can also run in `validate_batch`.
+These three tools also run in `validate_batch`.
 
 **`simd_lanes`** treats lane 0 as the least significant part of a register. Use `split` with raw unsigned register bits or `pack` with an array of interpreted integers. Binary operations accept either representation on each side.
 
@@ -265,6 +265,19 @@ This matches Windows x64. Changing only the ABI to `sysv_amd64` gives offset 8 a
 ```
 
 Each item must return its own `valid` or specify scalar expectations. Comparisons preserve JSON types and can reference earlier passing items by zero-based index. Strict mode applies wherever supported. Check overall `valid`, then inspect `errors`, `mismatches` and individual results. A successful batch call can contain failed checks.
+
+### Keep large results small
+
+Use `"output": "compact"` on the following tools. The standard response remains the default.
+
+| Tool | Compact result |
+| --- | --- |
+| `bytes_to_int_array` | Decimal strings in memory order, with shared width, signedness and byte order |
+| `simd_lanes` | Decimal lanes, packed bits, overflow indices and unbounded results for those lanes |
+| `float_scan` | Identical raw words grouped with all original indices. Signed zeros and distinct NaN payloads stay separate. |
+| `validate_batch` | Counts, failures and diagnostics with original indices. Clean successes are omitted. |
+
+For `evaluate`, use `"format": "compact"`. Specify `signed` and arithmetic overflow policies only for `fixed_width_integer`. In `bigint`, a width constrains bit functions without limiting arithmetic. In batch comparisons, check computed fields rather than `ok` or `inputValidation`.
 
 ### Require explicit inputs
 

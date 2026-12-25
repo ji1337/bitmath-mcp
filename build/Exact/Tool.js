@@ -100,7 +100,8 @@ function inputType(input) {
 }
 // Include only the relevant type or enum value in the error, never the full request.
 export function describeIssues(issues, keys = []) {
-    return issues.map((issue) => {
+    const limit = 5;
+    const messages = issues.slice(0, limit).map((issue) => {
         const path = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
         if (issue.code === "unrecognized_keys") {
             const unknown = issue.keys.map((key) => `'${key}'${didYouMean(key, keys)}`).join(", ");
@@ -139,7 +140,10 @@ export function describeIssues(issues, keys = []) {
         if (!deepest)
             return path + issue.message;
         return describeIssues([{ ...deepest, path: [...issue.path, ...deepest.path] }], keys);
-    }).join("; ");
+    });
+    if (issues.length > limit)
+        messages.push(`${issues.length - limit} more issues`);
+    return messages.join("; ");
 }
 // Renames keys that differ from a parameter only in case or separators (image_base -> imageBase).
 // A key is left alone when the parameter is also given under its own name, so strict() still reports it.

@@ -19,6 +19,7 @@ import { binomialPmf, normalProbability } from "./Probability.js";
 import { IntegerConversion } from "../Classes/IntegerConversion.js";
 import { addressWidth, approximate, bitWidth, byteOrder, byteString, decimalPlaces, defaultAddressWidth, exactNumber, integer, overflowPolicy, roundingMode, signedness } from "./Params.js";
 const BYTES = "Bytes in memory order: 'ff00', 'ff 00', IDA get_bytes output '0xff 0x0', or an array of byte numbers";
+const outputMode = (description) => z.enum(["standard", "compact"]).optional().describe(description);
 export function registerExactTools(toolset) {
     registerIntegerTools(toolset("integer"));
     registerAddressTools(toolset("address"));
@@ -87,14 +88,18 @@ function registerIntegerTools(add) {
         value: integer("Value; must fit the width"),
         width: bitWidth("Width in bits, divisible by 8"), signed: signedness(), endianness: byteOrder()
     }, ({ value, width, signed, endianness }) => intToBytes(value, width, signed, endianness));
-    add("bytes_to_int", "Decode one fixed-width integer from bytes", {
+    add("bytes_to_int", "Decode one fixed-width integer from memory bytes. Ask for missing byte order before interpreting multi-byte values.", {
         bytes: byteString(BYTES),
         width: bitWidth("Width in bits (default 8 * byte count)").optional(), signed: signedness(), endianness: byteOrder()
     }, ({ bytes, width, signed, endianness }) => bytesToInt(bytes, width, signed, endianness));
     add("bytes_to_int_array", `Decode consecutive equal-width integers (jump tables, vtables, offset arrays), up to ${MAX_ARRAY_ELEMENTS} elements`, {
         bytes: byteString(BYTES),
-        width: bitWidth("Element width in bits, divisible by 8"), signed: signedness(), endianness: byteOrder()
-    }, ({ bytes, width, signed, endianness }) => bytesToIntArray(bytes, width, signed, endianness));
+        width: bitWidth("Element width in bits, divisible by 8"), signed: signedness(), endianness: byteOrder(),
+        output: outputMode("Compact returns values as decimal strings in memory order")
+    }, ({ bytes, width, signed, endianness, output }) => {
+        const result = bytesToIntArray(bytes, width, signed, endianness);
+        return output === "compact" ? { ...result, output, values: result.values.map(v => v.decimal) } : result;
+    });
     add("byte_transform", "Apply steps in order to bytes. Return memory-order hex and printable ASCII (dot for other bytes). Swap reverses each whole group.", {
         bytes: byteString(`${BYTES}. Max ${TRANSFORM_LIMIT} bytes`, TRANSFORM_LIMIT),
         steps: z.array(z.union([
@@ -122,8 +127,16 @@ function registerIntegerTools(add) {
         laneWidth: z.union([z.literal(8), z.literal(16), z.literal(32), z.literal(64)]).describe("Integer lane width in bits"),
         signed: signedness(), left: vector().describe("Register bits for split, lane array for pack, either for binary operations"),
         right: vector().optional().describe("Second vector, required only for binary operations"),
-        overflow: z.enum(["error", "wrap", "saturate"]).optional().describe("Per-lane policy for add, subtract and multiply only. Defaults to error")
-    }, simdLanes);
+        overflow: z.enum(["error", "wrap", "saturate"]).optional().describe("Per-lane policy for add, subtract and multiply only. Defaults to error"),
+        output: outputMode("Compact returns decimal lanes plus packed bits and overflow details")
+    }, ({ output, ...args }) => {
+        const result = simdLanes(args);
+        if (output !== "compact")
+            return result;
+        const { lanes, ...meta } = result;
+        return { ...meta, output, lanes: lanes.map(lane => lane.value),
+            ...(meta.overflowed ? { unbounded: Object.fromEntries(meta.overflowIndices.map(i => [i, lanes[i].unbounded])) } : {}) };
+    });
     const floatFormat = () => z.enum(["f16", "bf16", "f32", "f64"]).describe("IEEE 754 binary16, bfloat16, binary32, or binary64");
     add("float_encode", "Encode decimal text as IEEE 754 bits (round to nearest even; reports rounding)", {
         format: floatFormat(),
@@ -141,8 +154,23 @@ function registerIntegerTools(add) {
     add("float_scan", `Classify up to ${MAX_FLOAT_ELEMENTS} consecutive IEEE 754 words. Report counts and zero-based positions of zeros, subnormals, infinities and NaNs.`, {
         format: floatFormat(), bytes: byteString(BYTES, MAX_FLOAT_ELEMENTS * 8),
         endianness: z.enum(["little", "big"]).describe("Byte order within each floating-point word"),
-        includeNormal: z.boolean().optional().describe("Also list normal values, default false")
-    }, ({ format, bytes, endianness, includeNormal }) => floatScan(format, bytes, endianness, includeNormal));
+        includeNormal: z.boolean().optional().describe("Also list normal values, default false"),
+        output: outputMode("Compact groups identical words and lists every original index")
+    }, ({ format, bytes, endianness, includeNormal, output }) => {
+        const result = floatScan(format, bytes, endianness, includeNormal);
+        if (output !== "compact")
+            return result;
+        const { entries, ...meta } = result;
+        const words = new Map();
+        for (const { index, byteOffset, ...word } of entries) {
+            const group = words.get(word.bits);
+            if (group)
+                group.indices.push(index);
+            else
+                words.set(word.bits, { ...word, indices: [index] });
+        }
+        return { ...meta, output, groups: [...words.values()] };
+    });
 }
 function registerAddressTools(add) {
     const valueKind = () => z.enum(["virtual_address", "relative_virtual_address", "file_offset"]).optional()
@@ -243,8 +271,8 @@ export function registerExpressionTool(add, name) {
         precision: decimalPlaces(),
         rounding: roundingMode().removeDefault().optional(),
         precisionLoss: z.enum(["warn", "error", "allow"]).optional().describe("Number input digit loss, default warn"),
-        width: bitWidth().optional(),
-        signed: z.boolean().optional().describe("Required for fixed_width_integer. Direct prefixed operands of &, |, ^ and ~ can use the full bit pattern"),
+        width: bitWidth("Integer width in bits. In bigint this scopes bit functions only, never arithmetic").optional(),
+        signed: z.boolean().optional().describe("Only for fixed_width_integer, where required. Direct prefixed operands of &, |, ^ and ~ can use the full bit pattern"),
         overflow: overflowPolicy(),
         trace: z.boolean().default(name === "calculate").describe("Also return the fully parenthesized parse and intermediate values")
     }, evaluateRequest);

@@ -162,6 +162,61 @@ describe("MCP exact tools", () => {
         expect(await errorOf(client, name, { items: Array(33).fill(items[0]) })).toMatchObject({ code: "INVALID_ARGUMENTS" });
     });
 
+    it("rejects mismatched domains and unused operands instead of silently ignoring them", async () => {
+        const client = await connectedClient();
+        for (const args of [
+            { domain: "bigint", width: 8, overflow: "wrap" }, { domain: "bitvector", signed: true, width: 8 },
+            { domain: "number", width: 32 }, { domain: "decimal", signed: false }
+        ]) expect(await errorOf(client, "evaluate", { expression: "255+1", ...args })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        for (const args of [
+            { operation: "popcount", count: 2 }, { operation: "xor", other: 1, start: 4 },
+            { operation: "not", other: 1 }, { operation: "test", start: 2, length: 2 }
+        ]) expect(await errorOf(client, "bitvector_calculate", { value: 7, width: 8, ...args })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        expect(await errorOf(client, "fixed_width_convert", { mode: "reinterpret", value: -1, sourceWidth: 8,
+            sourceSigned: true, targetWidth: 8, targetSigned: false, overflow: "saturate" })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+    });
+
+    it("keeps byte warnings, signed interpretations and exact positions in compact output", async () => {
+        const client = await connectedClient();
+        const args = { bytes: "0x8000fffe", width: 16, signed: true, endianness: "big", strict: true, output: "compact" };
+        const array = await client.callTool({ name: "bytes_to_int_array", arguments: args });
+        expect(array.structuredContent).toMatchObject({ values: ["-32768", "-2"], warnings: [expect.stringContaining("memory order")] });
+        const view = await client.callTool({ name: "integer_view", arguments: {
+            bits: "0x3412", width: 16, expected: { bytes: "0x1234", endianness: "little" }
+        } });
+        expect(view.structuredContent).toMatchObject({ valid: true, warnings: [expect.stringContaining("memory order")] });
+        for (const bytes of ["ff,,00", "ff, ,00", ",ff", "0x1234,"]) {
+            expect(await errorOf(client, "bytes_to_int_array", { ...args, bytes })).toMatchObject({ code: "INVALID_BYTES" });
+        }
+        const scan = await client.callTool({ name: "float_scan", arguments: {
+            bytes: "8000 0000 8000 7e01 7e02".replaceAll(" ", ""), format: "f16", endianness: "big", output: "compact"
+        } });
+        expect(scan.structuredContent).toMatchObject({ count: 5, groups: [
+            { bits: "0x8000", negativeZero: true, indices: [0, 2] }, { bits: "0x0000", negativeZero: false, indices: [1] },
+            { payload: "0x001", indices: [3] }, { payload: "0x002", indices: [4] }
+        ] });
+    });
+
+    it("keeps numerical loss details in compact responses and omits only clean batch successes", async () => {
+        const client = await connectedClient();
+        const vector = { operation: "add", left: [32767, 0, 0, 0], right: [1, 0, 0, 0], overflow: "wrap",
+            width: 64, laneWidth: 16, signed: true, output: "compact" };
+        const simd = await client.callTool({ name: "simd_lanes", arguments: vector });
+        expect(simd.structuredContent).toMatchObject({ lanes: ["-32768", "0", "0", "0"], unbounded: { 0: "32768" }, overflowIndices: [0] });
+        const tiny = await client.callTool({ name: "evaluate", arguments: { domain: "number", expression: "1e-200*1e-200", format: "compact" } });
+        expect(tiny.structuredContent).toMatchObject({ underflow: "result", informationLoss: true });
+        const batch = await client.callTool({ name: "validate_batch", arguments: { output: "compact", items: [
+            { tool: "integer_view", args: { bits: 1, width: 8, expected: { signed: 1 } } },
+            { tool: "simd_lanes", args: vector, expected: { "lanes.0": "-32768" } },
+            { tool: "float_decode", args: { bits: 0, format: "f32" }, expected: { ok: true } },
+            { tool: "struct_layout", args: { fields: [{ name: "x", size: 4, offset: 0 }], structureSize: 2 } },
+            { tool: "bytes_to_int", args: { bytes: "ff", signed: false }, expected: { width: 8 } }
+        ] } });
+        expect(batch.structuredContent).toMatchObject({ valid: false, count: 5, passed: 2, mismatches: 2, errors: 1,
+            results: [{ index: 1, informationLoss: true }, { index: 2, valid: false }, { index: 3, failedFields: ["x"] },
+                { index: 4, error: { code: "MISSING_FACTS" } }] });
+    });
+
     it("selects toolsets and keeps every parameter schema inline", async () => {
         const all = (await (await connectedClient("all")).listTools()).tools;
         const names = all.map((tool) => tool.name);

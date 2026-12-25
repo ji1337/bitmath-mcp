@@ -35,7 +35,7 @@ export function signedness(description = "true for two's-complement signed, fals
     return z.boolean().describe(description);
 }
 export function overflowPolicy() {
-    return z.enum(["error", "wrap", "saturate"]).default("error").describe("Overflow handling (default error)");
+    return z.enum(["error", "wrap", "saturate"]).default("error").describe("Default error. Wrap and saturate apply only to fixed-width arithmetic or value casts");
 }
 export function byteOrder() {
     return z.enum(["little", "big"]).default("little").describe("Byte order (default little)");

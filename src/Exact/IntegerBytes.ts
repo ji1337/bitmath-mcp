@@ -34,6 +34,7 @@ const INVALID_BYTES = "Bytes must be contiguous hex ('ff00') or separated bytes 
 
 // Separated tokens may carry a 0x prefix and drop the leading zero, which is how IDA MCP get_bytes formats bytes.
 export function parseByteText(text: string): number[] {
+    if (/(?:^|,)\s*,|,\s*$/.test(text)) throw new NumericError("INVALID_BYTES", "Empty byte between or beside commas");
     const tokens = text.trim().split(/[\s,]+/).filter(Boolean);
     if (tokens.length === 0) throw new NumericError("INVALID_BYTES", INVALID_BYTES);
     if (tokens.length === 1) {
@@ -104,6 +105,7 @@ export function integerView(bitsText: string, width: number, expected?: {
     return {
         kind: "bitvector", valueKind: "raw_bits", exact: true, width, bits: formatBits(bits, width),
         interpretations: { signed: signed.toString(), unsigned: bits.toString() },
+        ...(expected?.bytes !== undefined ? byteOrderWarning(expected.bytes) : {}),
         ...(bytes ? { bytes } : {}),
         ...(checks.length ? { valid: checks.every(check => check.passed), checks } : {})
     };
