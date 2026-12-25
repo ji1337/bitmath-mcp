@@ -43,7 +43,51 @@ describe("MCP exact tools", () => {
         expect(names).toContain("matrix_calculate");
         expect(names).toContain("numerical_root");
         expect(names).toContain("bitvector_mask");
+        expect(names).toEqual(expect.arrayContaining(["byte_transform", "byte_checksum", "constant_division"]));
         expect(names.filter((name) => LEGACY.includes(name))).toEqual([]);
+    });
+
+    it("runs bounded byte steps in order and rejects incomplete groups and invalid operands", async () => {
+        const client = await connectedClient("integer");
+        const name = "byte_transform";
+        const result = await client.callTool({ name, arguments: {
+            bytes: "0x4100ff42", steps: [{ op: "xor", mask: "0x20" }, { op: "rol", count: 1 }, { op: "swap", groupBytes: 2 }]
+        } });
+        expect(result.structuredContent).toMatchObject({
+            bytes: "40 c2 c4 bf", ascii: "@...", exact: true, informationLoss: false, warnings: [expect.stringContaining("memory order")]
+        });
+        const masked = await client.callTool({ name, arguments: {
+            bytes: [1], steps: [{ op: "reverse_bits" }, { op: "ror", count: 1 }, { op: "not" },
+                { op: "and", mask: "0xf0" }, { op: "or", mask: 1 }]
+        } });
+        expect(masked.structuredContent).toMatchObject({ bytes: "b1", informationLoss: true });
+        expect(await errorOf(client, name, { bytes: "ff", steps: [{ op: "swap", groupBytes: 2 }] }))
+            .toMatchObject({ code: "BYTE_LENGTH_MISMATCH" });
+        expect(await errorOf(client, name, { bytes: "ff", steps: [{ op: "xor", mask: 256 }] })).toMatchObject({ code: "OUT_OF_RANGE" });
+        expect(await errorOf(client, name, { bytes: "ff", steps: [{ op: "not", count: 1 }] })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        expect(await errorOf(client, name, { bytes: "ff".repeat(4097), steps: [{ op: "not" }] })).toMatchObject({ code: "TOO_MANY_ELEMENTS" });
+    });
+
+    it("compares raw bytes with standard checksum vectors and preserves leading zeros", async () => {
+        const client = await connectedClient("integer");
+        const name = "byte_checksum";
+        for (const [algorithm, expected] of [["crc32", "0xcbf43926"], ["crc32c", "0xe3069283"], ["fnv1a32", "0xbb86b11c"]]) {
+            const result = await client.callTool({ name, arguments: { bytes: "31 32 33 34 35 36 37 38 39", algorithm, expected } });
+            expect(result.structuredContent).toMatchObject({ valid: true, count: 9, bits: { hexadecimal: expected } });
+        }
+        const empty = await client.callTool({ name, arguments: { bytes: [], algorithm: "crc32", expected: 1 } });
+        expect(empty.structuredContent).toMatchObject({ ok: true, valid: false, bits: { hexadecimal: "0x00000000" } });
+        expect(await errorOf(client, name, { bytes: "00", algorithm: "crc32", expected: -1 })).toMatchObject({ code: "OUT_OF_RANGE" });
+    });
+
+    it("requires the division pattern and checks the final shift against the word width", async () => {
+        const client = await connectedClient("integer");
+        const name = "constant_division";
+        const args = { magicBits: "0xcccccccd", width: 32, shift: 3 };
+        expect(await errorOf(client, name, args)).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        expect(await errorOf(client, name, { ...args, pattern: "unsigned_mulhi", shift: 32 })).toMatchObject({ code: "INVALID_SHIFT" });
+        const result = await client.callTool({ name, arguments: { ...args, pattern: "unsigned_mulhi" } });
+        expect(result.structuredContent).toMatchObject({ valid: true, divisor: { decimal: "10" }, magicBits: { hexadecimal: args.magicBits } });
     });
 
     it("selects toolsets and keeps every parameter schema inline", async () => {

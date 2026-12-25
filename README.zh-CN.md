@@ -113,6 +113,36 @@ npm ci
 
 结果为 `0x4`，`unwrapped` 保留原始和 `0x100000004`，`overflowed` 和 `informationLoss` 均为 `true`。省略 `overflow` 时会报 `OUT_OF_RANGE`。回绕只作用于最终结果，输入仍须符合各自的位宽。
 
+### 批量变换字节与核对校验值
+
+以下三个工具从 v0.5.0 起加入 `integer` 分组。如果客户端仍固定使用 v0.4.0，可按上面的本地安装说明运行新版。
+
+`byte_transform` 最多按顺序执行 16 步，输入上限为 4096 字节。下面先将每组两个字节对调，再清除各字节的最高位。
+
+```json
+{ "bytes": "42 c1 44 c3", "steps": [{ "op": "swap", "groupBytes": 2 }, { "op": "and", "mask": "0x7f" }] }
+```
+
+结果为 `41 42 43 44`，ASCII 预览为 `ABCD`，`informationLoss: true` 表示掩码操作改变了原始位。不可打印字节显示为点。分组不完整会报错。还支持 `xor`、`or`、`not`、`reverse_bits` 和按字节循环移位的 `rol`、`ror`。
+
+`byte_checksum` 支持 `crc32`（ISO-HDLC）、`crc32c`（Castagnoli）和 `fnv1a32`。最多传入 65536 字节，空输入用 `[]`。可用 `expected` 传入无符号校验值，以下示例返回 `valid: true`。
+
+```json
+{ "algorithm": "crc32", "bytes": "31 32 33 34 35 36 37 38 39", "expected": "0xcbf43926" }
+```
+
+### 识别编译器优化后的常量除法
+
+`constant_division` 根据原始乘数位模式、字长和最终右移位数，验证整个 8、16、32 或 64 位输入范围内是否都等价于除以同一个正整数。下例等价于无符号 32 位整数除以 **10**。
+
+```json
+{ "width": 32, "magicBits": "0xcccccccd", "shift": 3, "pattern": "unsigned_mulhi" }
+```
+
+设 `h` 为按指定符号计算的乘积高半部。`unsigned_mulhi` 直接右移 `h`，`unsigned_add` 先算 `h + ((x - h) >> 1)`，其中的右移一位不计入 `shift`。有符号形式中，`signed_mulhi` 使用非负乘数，`signed_add` 使用负乘数并先将 `h` 加上原输入。两者都在算术右移后对负输入加一。
+
+不支持预移位、负除数和只对部分输入成立的优化。匹配失败时返回 `valid: false` 和原因，能找到反例时会列出具体输入及两种结果。使用前请核对指令形式。
+
 ## 一次完成多步计算
 
 使用 `evaluate` 的 `steps` 引用前面的结果。大整数和精确小数用字符串传入，避免客户端提前舍入。

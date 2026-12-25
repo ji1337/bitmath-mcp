@@ -3,6 +3,8 @@ import { bitvectorCalculate, bitvectorMask, fixedWidthCalculate, fixedWidthConve
 import { alignAddress, fieldExtent, fileRva, indexedAddress, pointerConvert, relativeTarget, rvaVa } from "./ReverseEngineering.js";
 import { bytesToInt, bytesToIntArray, integerView, intToBytes, MAX_ARRAY_ELEMENTS } from "./IntegerBytes.js";
 import { floatDecode, floatEncode } from "./FloatBits.js";
+import { byteChecksum, byteTransform, CHECKSUM_LIMIT, TRANSFORM_LIMIT } from "./ByteOperations.js";
+import { constantDivision } from "./ConstantDivision.js";
 import { isStepName, MAX_STEPS } from "./Expression.js";
 import { evaluateRequest, MAX_BATCH } from "./ExpressionRequest.js";
 import { decimalCalculate, rationalCalculate, rationalToDecimal } from "./Scalars.js";
@@ -91,6 +93,26 @@ function registerIntegerTools(add) {
         bytes: byteString(BYTES),
         width: bitWidth("Element width in bits, divisible by 8"), signed: signedness(), endianness: byteOrder()
     }, ({ bytes, width, signed, endianness }) => bytesToIntArray(bytes, width, signed, endianness));
+    add("byte_transform", "Apply steps in order to bytes. Return memory-order hex and printable ASCII (dot for other bytes). Swap reverses each whole group.", {
+        bytes: byteString(`${BYTES}. Max ${TRANSFORM_LIMIT} bytes`, TRANSFORM_LIMIT),
+        steps: z.array(z.union([
+            z.object({ op: z.enum(["xor", "and", "or"]), mask: integer("Unsigned 8-bit mask") }).strict(),
+            z.object({ op: z.enum(["rol", "ror"]), count: z.int().min(0).max(7) }).strict(),
+            z.object({ op: z.literal("swap"), groupBytes: z.int().min(2).max(TRANSFORM_LIMIT) }).strict(),
+            z.object({ op: z.enum(["not", "reverse_bits"]) }).strict()
+        ])).min(1).max(16).describe("All steps except swap operate independently on each byte")
+    }, ({ bytes, steps }) => byteTransform(bytes, steps));
+    add("byte_checksum", "Compute a non-cryptographic checksum of raw bytes in order. Optionally compare the unsigned 32-bit result with expected.", {
+        bytes: byteString(`${BYTES}. Max ${CHECKSUM_LIMIT} bytes. Use [] for empty input`, CHECKSUM_LIMIT, true),
+        algorithm: z.enum(["crc32", "crc32c", "fnv1a32"]).describe("CRC-32/ISO-HDLC, CRC-32C (Castagnoli), or FNV-1a 32"),
+        expected: integer("Unsigned checksum, not a memory byte string").optional()
+    }, ({ bytes, algorithm, expected }) => byteChecksum(bytes, algorithm, expected));
+    add("constant_division", "Identify a positive integer divisor only if the specified multiply-high sequence matches truncating division over the entire word range. No pre-shift.", {
+        width: z.union([z.literal(8), z.literal(16), z.literal(32), z.literal(64)]).describe("Dividend and multiplier width in bits"),
+        magicBits: integer("Raw unsigned multiplier bits, even for signed multiply-high"),
+        shift: z.int().min(0).max(63).describe("Final shift after taking the high word and any correction, excluding the averaging shift"),
+        pattern: z.enum(["unsigned_mulhi", "unsigned_add", "signed_mulhi", "signed_add"]).describe("h = high word of x * magic. Shift h, or h + ((x - h) >> 1) for unsigned_add, or h + x for signed_add. Both signed forms use arithmetic shift then add 1 if x < 0.")
+    }, ({ magicBits, width, shift, pattern }) => constantDivision(magicBits, width, shift, pattern));
     const floatFormat = () => z.enum(["f16", "bf16", "f32", "f64"]).describe("IEEE 754 binary16, bfloat16, binary32, or binary64");
     add("float_encode", "Encode decimal text as IEEE 754 bits (round to nearest even; reports rounding)", {
         format: floatFormat(),

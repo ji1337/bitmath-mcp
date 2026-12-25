@@ -40,8 +40,9 @@ export function overflowPolicy() {
 export function byteOrder() {
     return z.enum(["little", "big"]).default("little").describe("Byte order (default little)");
 }
-export function byteString(description) {
-    return z.union([z.string(), z.array(z.number().int().min(0).max(255)).min(1)])
+export function byteString(description, limit, allowEmpty = false) {
+    const array = z.array(z.number().int().min(0).max(255)).min(allowEmpty ? 0 : 1);
+    return z.union([limit ? z.string().max(limit * 6) : z.string(), limit ? array.max(limit) : array])
         .transform((value) => typeof value === "string" ? value : value.map((byte) => byte.toString(16).padStart(2, "0")).join(" "))
         .describe(description);
 }

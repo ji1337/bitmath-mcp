@@ -137,6 +137,43 @@ To compare the pattern with an independent reading, call `integer_view`. It retu
 
 Here `valid` is `true`. When a supplied representation disagrees, inspect `checks` for the failed comparison. Omit `expected` to inspect the pattern alone.
 
+### Transform and verify bytes
+
+The following three tools are in the `integer` group starting in v0.5.0. Use a local checkout if your client is pinned to v0.4.0.
+
+`byte_transform` applies up to 16 steps to 4,096 bytes in memory order. For example, swap the two bytes in each word, then clear the high bit of each byte.
+
+```json
+{ "bytes": "42 c1 44 c3", "steps": [{ "op": "swap", "groupBytes": 2 }, { "op": "and", "mask": "0x7f" }] }
+```
+
+The result contains `bytes: "41 42 43 44"`, `ascii: "ABCD"` and `informationLoss: true`. Dots stand for non-printable bytes in the ASCII preview. Groups must be complete. Other byte operations are `or` and `xor` with a mask, `rol` and `ror` with a bit count from 0 to 7, `not` and `reverse_bits`.
+
+`byte_checksum` accepts up to 65,536 bytes, including `[]`. Choose `crc32` (ISO-HDLC), `crc32c` (Castagnoli) or `fnv1a32`. Supply an unsigned integer as `expected` to check a stored checksum. This example checks the ASCII bytes of `123456789` and returns `valid: true`.
+
+```json
+{ "algorithm": "crc32", "bytes": "31 32 33 34 35 36 37 38 39", "expected": "0xcbf43926" }
+```
+
+### Identify a constant divisor
+
+`constant_division` verifies a positive divisor over the full 8-, 16-, 32- or 64-bit input range. Supply the raw multiplier bits and the final shift after taking the high word. This sequence divides unsigned 32-bit values by **10**.
+
+```json
+{ "width": 32, "magicBits": "0xcccccccd", "shift": 3, "pattern": "unsigned_mulhi" }
+```
+
+Let `h` be the high word of `x * magic` with the signedness of the pattern. Choose the sequence you observed.
+
+| Pattern | Value before the final right shift |
+| --- | --- |
+| `unsigned_mulhi` | `h` |
+| `unsigned_add` | `h + ((x - h) >> 1)` |
+| `signed_mulhi` | `h` with a nonnegative multiplier |
+| `signed_add` | `h + x` with a negative multiplier |
+
+Both signed patterns shift arithmetically and then add 1 for negative dividends. Pre-shifts and restricted input ranges are unsupported. A failed match returns `valid: false` with a reason and, when possible, a counterexample. A match proves equivalence for the supplied sequence only.
+
 ### Check a field layout
 
 Call `field_extent` with byte offsets and sizes. Setting `validate` to `true` returns the results of all supplied constraints together.
@@ -273,7 +310,7 @@ The default catalog includes the first five groups. Set `MATH_MCP_TOOLSETS` to a
 
 | Group | Tools |
 | --- | --- |
-| `integer` | `integer_view`, `int_convert`, `bytes_to_int`, `bytes_to_int_array`, `int_to_bytes`, `bigint_calculate`, `fixed_width_calculate`, `fixed_width_convert`, `fixed_width_shift`, `bitvector_calculate`, `bitvector_mask`, `float_encode`, `float_decode` |
+| `integer` | `integer_view`, `int_convert`, `bytes_to_int`, `bytes_to_int_array`, `int_to_bytes`, `byte_transform`, `byte_checksum`, `constant_division`, `bigint_calculate`, `fixed_width_calculate`, `fixed_width_convert`, `fixed_width_shift`, `bitvector_calculate`, `bitvector_mask`, `float_encode`, `float_decode` |
 | `address` | `rva_va`, `file_rva`, `relative_target`, `indexed_address`, `align_address`, `field_extent`, `pointer_convert` |
 | `expression` | `evaluate` |
 | `scalar` | `rational_calculate`, `rational_to_decimal`, `decimal_calculate`, `modular_calculate`, `extended_gcd`, `is_prime`, `factor_bounded`, `euler_phi`, `combinatorial`, `binomial_pmf` |

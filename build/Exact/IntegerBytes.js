@@ -54,7 +54,7 @@ function decode(bytes, width, signed, endianness) {
     return interpretBits(bits, width, signed);
 }
 // A multi-byte 0x token looks like an integer literal, even though the parser reads bytes left to right.
-function byteOrderWarning(text) {
+export function byteOrderWarning(text) {
     return /^0x[\da-f]{4,}$/i.test(text.trim())
         ? { warnings: ["Read the 0x token as bytes in memory order. For an integer bit pattern, use integer_view."] }
         : {};
