@@ -4,6 +4,7 @@ import { abstractWords, synthesize } from "./WordSynthesis.js";
 import { proveWithZ3 } from "./WordSolver.js";
 import { normalizeWord } from "./WordAlgebra.js";
 import { unsignedReturn } from "./WordInput.js";
+import { simplifyStatements } from "./WordStatements.js";
 import { proveWithDiagram } from "./WordDecision.js";
 
 type Options = { width: number; signed: boolean; overflow: "wrap" };
@@ -196,6 +197,11 @@ export function expressionSimplify(expression: string, options: Options, maxCase
         if (syntax) {
             const width = syntax === "c_uint32" ? 32 : 64;
             if (options.signed || options.width !== width) throw new NumericError("INVALID_ARGUMENTS", `${syntax} requires width ${width} and signed false`);
+            const clean = expression.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, " ");
+            if (clean.indexOf(";") !== clean.lastIndexOf(";")) {
+                if (solver && solver !== "native") throw new NumericError("UNSUPPORTED", "Local C statements require native verification");
+                return { ...base, syntax, ...simplifyStatements(clean, width, maxCases) };
+            }
             input = unsignedReturn(expression, width);
             expression = input.expression;
         }

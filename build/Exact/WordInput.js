@@ -82,7 +82,7 @@ function widen(v) {
         return v.node;
     return v.signed ? extend(raw(v), 0x80000000n) : raw(v);
 }
-function cLiteral(text) {
+export function cLiteral(text) {
     const match = text.match(/^(0|[1-9]\d*|0[xX][a-fA-F\d]+)([uU]?(?:ll|LL)?|(?:ll|LL)[uU])$/);
     if (!match)
         return fail("Expected decimal or hexadecimal integers with optional U and LL suffixes");

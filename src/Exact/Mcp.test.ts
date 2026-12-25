@@ -314,6 +314,56 @@ describe("MCP exact tools", () => {
         }
     });
 
+    it("binds initialized unsigned locals in order and rejects unsupported statements", async () => {
+        const client = await connectedClient("symbolic");
+        const call = async (body: string, solver = "native") => (await client.callTool({
+            name: "expression_simplify", arguments: { syntax: "c_uint32", solver, width: 32, signed: false,
+                overflow: "wrap", expression: `uint32_t f(uint32_t x) { ${body} }` }
+        })).structuredContent;
+        expect(await call("uint32_t u=x, v=u; u=u+1U; return u-v;"))
+            .toMatchObject({ verified: true, expression: "1", eliminatedVariables: ["x"], verificationMethod: "c_statements" });
+        for (const body of ["uint32_t z=z; return z;", "uint32_t x=1; return x;", "z=x; return z;",
+            "uint32_t y=x; return y >> 32;", "uint32_t z=x; if (x) z=1; return z;",
+            "uint32_t z=x; return mystery(z);", "uint32_t z=x; return (int32_t)z;",
+            "uint32_t z=x; return x << z;", "uint32_t z=x; return z; return x;"]) {
+            expect(await call(body), body).toMatchObject({ status: "unsupported", verified: false });
+        }
+        expect(await call("uint32_t z=x; return z;", "bdd")).toMatchObject({ status: "unsupported", verified: false });
+    });
+
+    it("requires exact rotate counts, quotient proofs and bounded widening", async () => {
+        const client = await connectedClient("symbolic");
+        const call = async (body: string, width = 32) => (await client.callTool({
+            name: "expression_simplify", arguments: { syntax: "c_uint" + width, solver: "native", width, signed: false,
+                overflow: "wrap", expression: `uint${width}_t f(uint32_t x, uint32_t y) { ${body} }` }
+        })).structuredContent;
+        const rot = "uint32_t k=y&31U; uint32_t v=(x<<k)|(x>>((32U-k)&31U)); return (v>>k)|(v<<((32U-k)&31U));";
+        expect(await call(rot)).toMatchObject({ verified: true, expression: "x" });
+        expect(await call(rot.replace("32U-k","31U-k"))).toMatchObject({ verified: false });
+        const div = "uint32_t q=(uint32_t)(((uint64_t)x*0xaaaaaaabULL)>>33); uint32_t r=x-3U*q; return r*(r-1U)*(r-2U);";
+        expect(await call(div)).toMatchObject({ verified: true, expression: "0" });
+        expect(await call(div.replace("aaaaaaab", "aaaaaaaa"))).toMatchObject({ verified: false });
+        expect(await call("uint64_t p=(uint64_t)x*y; return p;", 64)).toMatchObject({
+            verified: true, expression: "(x * y)", cExpression: "(((uint64_t)x) * ((uint64_t)y))" });
+        expect(await call("uint32_t p=x*y; return (uint64_t)p;", 64)).toMatchObject({ verified: false });
+        expect(await call("uint32_t p=x+y; return (uint64_t)p;", 64)).toMatchObject({ verified: false });
+    });
+
+    it("requires the complete population-count helper and proves both selector outcomes", async () => {
+        const client = await connectedClient("symbolic");
+        const run = async (expression: string) => (await client.callTool({ name: "expression_simplify",
+            arguments: { syntax: "c_uint32", solver: "native", width: 32, signed: false, overflow: "wrap", expression }
+        })).structuredContent;
+        const pop = `uint32_t bits(uint32_t a) { uint32_t v=a-((a>>1)&0x55555555U);
+            v=(v&0x33333333U)+((v>>2)&0x33333333U); return (((v+(v>>4))&0x0f0f0f0fU)*0x01010101U)>>24; }
+            uint32_t test(uint32_t x) { return bits(x) + bits(~x); }`;
+        expect(await run(pop)).toMatchObject({ verified: true, expression: "32" });
+        expect(await run(pop.replace("0x33333333U", "0x33333332U"))).toMatchObject({ verified: false });
+        const flag = "uint32_t f(uint32_t x){ uint32_t b=(uint32_t)(((uint64_t)x-5ULL)>>63); return b*(b-1U); }";
+        expect(await run(flag)).toMatchObject({ expression: "0", verified: true });
+        expect(await run(flag.replace("b-1U","b-2U"))).toMatchObject({ verified: false });
+    });
+
     it("splits large symbolic inputs without changing ordinary evaluation limits", async () => {
         const client = await connectedClient("default,symbolic");
         const word = { width: 32, signed: false, overflow: "wrap", solver: "native" };

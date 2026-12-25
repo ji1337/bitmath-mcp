@@ -650,6 +650,11 @@ export function parseWordExpression(expression, cWords = false) {
             node.right = nodes[right];
             key = `b:${node.op}:${left}:${right}`;
         }
+        else if (node.type === "call" && cWords) {
+            const args = node.args.map(arg => intern(arg, depth + 1));
+            node.args = args.map(id => nodes[id]);
+            key = `call:${node.name}:${args.join(",")}`;
+        }
         else if (node.type === "call") {
             throw new NumericError("UNSUPPORTED", `Unsupported function: ${node.name}`);
         }

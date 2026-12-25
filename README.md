@@ -402,7 +402,7 @@ This identity is verified in 97 assignments. For sums of independent bitwise con
 
 Use integer literals, names, parentheses, `+ - * & | ^ ~` and literal shift counts. `>>` uses the declared signedness and `>>>` always shifts logically. Both tools require `width`, `signed` and `overflow: "wrap"`. Built-in checks default to 16,384 assignments, with a maximum of 65,536 and a separate node budget. Reconstruction considers up to 12 variables within that budget. `unchanged` does not imply minimality.
 
-**C input** · `expression_simplify` accepts one function as text with `syntax: "c_uint32"` or `"c_uint64"`. No compilation or file access is involved. The result is a word expression and lists variables eliminated by the simplification.
+**C input** · Pass source text to `expression_simplify` with `syntax: "c_uint32"` or `"c_uint64"` according to the return type. The server neither compiles code nor opens files. It returns a word expression and lists eliminated variables.
 
 ```json
 {
@@ -412,15 +412,19 @@ Use integer literals, names, parentheses, `+ - * & | ^ ~` and literal shift coun
 }
 ```
 
-This returns `x`. Match all parameters and the return type to the selected unsigned width. Use one return statement and literal shift counts below the left operand's width. Macros, calls and local declarations are unsupported. The 32-bit mode accepts decimal and hexadecimal literals with an optional U suffix and no casts.
+This returns `x`. For a single return expression, match all parameters to the unsigned return width. Use literal shift counts below the left operand's width. The 32-bit mode accepts decimal and hexadecimal literals with an optional U suffix and no casts.
 
 With `"syntax": "c_uint64", "width": 64, "signed": false`, use `uint64_t` parameters, U/LL/ULL literals and explicit `int32_t`, `uint32_t`, `int64_t` or `uint64_t` casts. For example, `(uint64_t)(int32_t)x` sign-extends the low 32 bits. The returned `cAssumptions` specify 32-bit int, 64-bit long long, two's-complement narrowing and arithmetic signed right shifts. Signed binary arithmetic and signed left shifts are rejected. Verification compares the translated word expression to the simplified result under these assumptions.
 
 Symbolic inputs and translated expressions allow 16,384 characters and 8,192 tokens per expression. Regular `evaluate` keeps its 4,096-character and 256-token limits.
 
-Pass the entire function with `solver: "native"`. Large unsigned expressions are split at operator boundaries. The simplifier reuses repeated subexpressions and tracks forced or inverted bits through masked XOR shifts. For products that depend on at most eight low bits of one input, it can prove a zero result by checking every residue. When present, `blocks` counts processed blocks and `projections` counts replacements proved by local decision diagrams. A final check still compares the original expression with the result.
+For a single expression, `solver: "native"` checks the result against the translated input. Large unsigned expressions are split at operator boundaries. The simplifier reuses repeated subexpressions and tracks forced or inverted bits through masked XOR shifts. When present, `blocks` counts processed blocks and `projections` counts replacements proved by local decision diagrams.
 
-**Verification** · On `expression_equivalence`, choose a proof method with `solver`. On `expression_simplify`, specifying a solver requires a final check before returning a changed formula. The original is retained on an inconclusive result.
+**Local variables** · With `native`, pass up to 128 straight-line statements with initialized unsigned locals, reassignments and a final return. Supported patterns include masked rotations, exact constant quotients, a recognized 32-bit parallel population-count helper, and selected 32-to-64-bit products. Branches, loops, arbitrary calls, pointers and signed locals are unsupported.
+
+For `verificationMethod: "c_statements"`, verification composes local identities and bounded checks as each statement is substituted. It does not run an independent whole-program solver. Check `rules` and `parameterWidths`. Use `cExpression` when copying the result into C. For example, a 64-bit product of two 32-bit parameters needs `(uint64_t)x * (uint64_t)y` to avoid truncation.
+
+**Verification** · On `expression_equivalence`, choose a proof method with `solver`. For single expressions, `expression_simplify` with a solver requires a final check before returning a changed formula. The original is retained on an inconclusive result.
 
 | Solver | Behavior |
 | --- | --- |

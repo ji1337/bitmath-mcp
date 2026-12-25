@@ -42,15 +42,15 @@ function registerSymbolicTools(add: ToolAdder) {
         signed: signedness(),
         overflow: z.literal("wrap").describe("Compare final word values under modular arithmetic, excluding intermediate flags"),
         maxCases: z.int().min(1).max(65536).optional().describe("Built-in assignment budget, default 16384. A separate node budget may lower it"),
-        solver: z.enum(["native", "bdd", "z3"]).optional().describe("native: built-in proofs with decision diagram fallback. bdd: independent bit-level check only. z3: external BITMATH_Z3_PATH. On simplify, require a final check.")
+        solver: z.enum(["native", "bdd", "z3"]).optional().describe("native: built-in proofs with diagram fallback. bdd: independent bit-level check. z3: external BITMATH_Z3_PATH. Require a final check for single expressions. C statements use native local proofs.")
     };
     const formula = () => z.string().min(1).max(SYMBOLIC_LIMITS.characters).describe("Integer literals, names, parentheses, + - * & | ^ ~ and << >> >>> with literal counts");
     add("expression_equivalence", "Prove fixed-width equality, return a concrete counterexample or report unknown. Never treats an incomplete search as proof.", {
         ...options, left: formula(), right: formula()
     }, ({ left, right, maxCases = 16384, solver, ...word }) => expressionEquivalence(left, right, word, maxCases, solver));
-    add("expression_simplify", "Simplify fixed-width expressions, including masked XOR shifts and large unsigned products. Use solver native for automatic subexpression proofs and a final check. Unchanged does not imply minimality.", {
+    add("expression_simplify", "Simplify fixed-width expressions or straight-line unsigned C. Use solver native for automatic subexpression proofs. Copy cExpression into C when present. Unchanged does not imply minimality.", {
         ...options, expression: formula(),
-        syntax: z.enum(["c_uint32", "c_uint64"]).optional().describe("One same-width unsigned C function with one return. c_uint64 allows 32/64-bit casts with two's-complement truncation and arithmetic signed right shift. Pass source text, not a path.")
+        syntax: z.enum(["c_uint32", "c_uint64"]).optional().describe("C source with one final return. Choose by return width. Use native for straight-line unsigned locals. Single-expression c_uint64 permits signed casts and arithmetic right shifts. Omit for formulas.")
     }, ({ expression, maxCases = 16384, solver, syntax, ...word }) => expressionSimplify(expression, word, maxCases, solver, syntax));
 }
 
