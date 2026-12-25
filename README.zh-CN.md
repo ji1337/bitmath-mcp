@@ -1,10 +1,11 @@
 <h1 align="center">
-  <img src=".github/bitmath-mcp.png" width="100%" alt="bitmath-mcp · 面向二进制分析的精确计算">
+  <img src="https://raw.githubusercontent.com/ji1337/bitmath-mcp/v0.4.0/.github/bitmath-mcp.png" width="100%" alt="bitmath-mcp · 面向二进制分析的精确计算">
 </h1>
 
 <p align="center">
   <a href="https://github.com/ji1337/bitmath-mcp/actions/workflows/ci.yml"><img src="https://github.com/ji1337/bitmath-mcp/actions/workflows/ci.yml/badge.svg?branch=main" alt="main 分支构建状态"></a>
-  &nbsp; <a href="README.md">English</a> · <strong>简体中文</strong>
+  <a href="https://www.npmjs.com/package/bitmath-mcp"><img src="https://img.shields.io/npm/v/bitmath-mcp?color=cb3837" alt="npm"></a>
+  &nbsp; <a href="https://github.com/ji1337/bitmath-mcp/blob/main/README.md">English</a> · <strong>简体中文</strong>
 </p>
 
 **bitmath-mcp** 是一个在本地运行的 MCP 服务。它在 [Math MCP](https://github.com/EthanHenrickson/math-mcp) 的基础上增加了定宽整数运算、字节序检查、地址换算和结构体布局验证，让 AI Agent 能对照原始数据检查自己的推断。
@@ -24,13 +25,13 @@
 
 ## 快速开始
 
-安装带 npm 的 [Node.js LTS](https://nodejs.org/)。可以直接从 GitHub 运行指定版本，首次启动需要联网下载程序和依赖。
+安装带 npm 的 [Node.js LTS](https://nodejs.org/)。用下面的命令从 [npm](https://www.npmjs.com/package/bitmath-mcp) 启动最新版。首次启动需要联网下载程序和依赖。
 
 ```sh
-npx -y https://github.com/ji1337/bitmath-mcp/archive/v0.4.0.tar.gz
+npx -y bitmath-mcp
 ```
 
-服务启动后会等待标准输入中的 MCP 消息。日常使用时，由客户端按下面的配置自动启动即可。
+服务启动后会等待标准输入中的 MCP 消息。日常使用时，由客户端按下面的配置自动启动即可。示例固定使用 `0.4.0`，升级时请更新版本号。
 
 ### Codex
 
@@ -39,7 +40,7 @@ npx -y https://github.com/ji1337/bitmath-mcp/archive/v0.4.0.tar.gz
 ```toml
 [mcp_servers.bitmath-mcp]
 command = "npx"
-args = ["-y", "https://github.com/ji1337/bitmath-mcp/archive/v0.4.0.tar.gz"]
+args = ["-y", "bitmath-mcp@0.4.0"]
 startup_timeout_sec = 60
 # env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
@@ -54,7 +55,7 @@ startup_timeout_sec = 60
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "https://github.com/ji1337/bitmath-mcp/archive/v0.4.0.tar.gz"]
+      "args": ["-y", "bitmath-mcp@0.4.0"]
     }
   }
 }
@@ -129,8 +130,8 @@ npm ci
 
 分数在中间步骤保持精确，最终结果为 `1`。重复套用同一个公式时可以用 `forEach`，每次支持一个迭代变量，最多 256 项。
 
-更多示例见英文版的[表达式](README.md#expressions)、[工具分组](README.md#toolsets)和[开发说明](README.md#development)。
+更多示例见英文版的[表达式](https://github.com/ji1337/bitmath-mcp/blob/main/README.md#expressions)、[工具分组](https://github.com/ji1337/bitmath-mcp/blob/main/README.md#toolsets)和[开发说明](https://github.com/ji1337/bitmath-mcp/blob/main/README.md#development)。
 
 ---
 
-本项目基于 [EthanHenrickson/math-mcp](https://github.com/EthanHenrickson/math-mcp)。`int_convert` 改编自 [IDA Pro MCP](https://github.com/mrexodia/ida-pro-mcp)。采用 [MIT 许可证](LICENSE)。
+本项目基于 [EthanHenrickson/math-mcp](https://github.com/EthanHenrickson/math-mcp)。`int_convert` 改编自 [IDA Pro MCP](https://github.com/mrexodia/ida-pro-mcp)。采用 [MIT 许可证](https://github.com/ji1337/bitmath-mcp/blob/main/LICENSE)。

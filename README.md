@@ -1,10 +1,11 @@
 <h1 align="center">
-  <img src=".github/bitmath-mcp.png" width="100%" alt="bitmath-mcp — Exact arithmetic for binary analysis">
+  <img src="https://raw.githubusercontent.com/ji1337/bitmath-mcp/v0.4.0/.github/bitmath-mcp.png" width="100%" alt="bitmath-mcp — Exact arithmetic for binary analysis">
 </h1>
 
 <p align="center">
   <a href="https://github.com/ji1337/bitmath-mcp/actions/workflows/ci.yml"><img src="https://github.com/ji1337/bitmath-mcp/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status for main"></a>
-  &nbsp; <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+  <a href="https://www.npmjs.com/package/bitmath-mcp"><img src="https://img.shields.io/npm/v/bitmath-mcp?color=cb3837" alt="npm"></a>
+  &nbsp; <strong>English</strong> · <a href="https://github.com/ji1337/bitmath-mcp/blob/main/README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
@@ -32,13 +33,13 @@ The tool returns `ok: true` and `valid: false`. The agent can tell you exactly w
 
 ## Quick start
 
-Install [Node.js LTS](https://nodejs.org/) with npm. Run the prebuilt server directly from the GitHub release with no checkout or build step.
+Install [Node.js LTS](https://nodejs.org/) with npm. Run the latest version from [npm](https://www.npmjs.com/package/bitmath-mcp) without cloning or building the project.
 
 ```sh
-npx -y https://github.com/ji1337/bitmath-mcp/archive/v0.4.0.tar.gz
+npx -y bitmath-mcp
 ```
 
-The server waits for MCP messages on **stdio**. For normal use, let your client start it with one of the configurations below. The first launch needs network access to download the package and dependencies.
+The server waits for MCP messages on **stdio**. For normal use, let your client start it with one of the configurations below. The first launch downloads the package and dependencies. The examples pin `0.4.0` so you can choose when to upgrade.
 
 ### Codex
 
@@ -47,7 +48,7 @@ Add this table to [`~/.codex/config.toml`](https://developers.openai.com/codex/m
 ```toml
 [mcp_servers.bitmath-mcp]
 command = "npx"
-args = ["-y", "https://github.com/ji1337/bitmath-mcp/archive/v0.4.0.tar.gz"]
+args = ["-y", "bitmath-mcp@0.4.0"]
 startup_timeout_sec = 60
 # env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
@@ -62,7 +63,7 @@ startup_timeout_sec = 60
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "https://github.com/ji1337/bitmath-mcp/archive/v0.4.0.tar.gz"]
+      "args": ["-y", "bitmath-mcp@0.4.0"]
     }
   }
 }
@@ -78,7 +79,7 @@ startup_timeout_sec = 60
   "mcp": {
     "bitmath-mcp": {
       "type": "local",
-      "command": ["npx", "-y", "https://github.com/ji1337/bitmath-mcp/archive/v0.4.0.tar.gz"]
+      "command": ["npx", "-y", "bitmath-mcp@0.4.0"]
     }
   }
 }
@@ -289,4 +290,4 @@ Run `npm run typecheck` and `npm test` after editing TypeScript. Run `npm run bu
 
 ---
 
-bitmath-mcp is based on [EthanHenrickson/math-mcp](https://github.com/EthanHenrickson/math-mcp). The `int_convert` tool was adapted from [IDA Pro MCP](https://github.com/mrexodia/ida-pro-mcp). [MIT license](LICENSE)
+bitmath-mcp is based on [EthanHenrickson/math-mcp](https://github.com/EthanHenrickson/math-mcp). The `int_convert` tool was adapted from [IDA Pro MCP](https://github.com/mrexodia/ida-pro-mcp). [MIT license](https://github.com/ji1337/bitmath-mcp/blob/main/LICENSE)
