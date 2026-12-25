@@ -9,127 +9,39 @@
 </p>
 
 <p align="center">
-  <a href="#mba-化简"><strong>MBA 化简</strong></a> &nbsp;·&nbsp;
-  <a href="#快速开始">快速开始</a> &nbsp;·&nbsp;
+  <a href="#快速开始"><strong>快速开始</strong></a> &nbsp;·&nbsp;
   <a href="#配合-ida-使用">配合 IDA 使用</a> &nbsp;·&nbsp;
-  <a href="#一次完成多步计算">多步计算</a>
+  <a href="#从观测数据推断结构体布局">结构体布局</a> &nbsp;·&nbsp;
+  <a href="#一次完成多步计算">多步计算</a> &nbsp;·&nbsp;
+  <a href="#mba-化简">MBA 化简</a>
 </p>
 
-**bitmath-mcp** 是一个面向二进制分析的本地 MCP 服务，支持**混合布尔算术（MBA）化简**、定宽表达式等价验证和精确计算。项目基于 [Math MCP](https://github.com/EthanHenrickson/math-mcp) 开发。
+**bitmath-mcp** 是面向逆向分析的**精确计算与数据核对助手**，通过本地 MCP 服务供 AI Agent 调用。Agent 从 IDA 或调试器中取得字节、地址和类型，再用 bitmath-mcp 核对计算结果是否符合这些原始数据。
 
-## MBA 化简
+| 手头的线索 | 可以核对的问题 |
+| --- | --- |
+| [内存字节](#核对内存字节与整数) | 按指定字节序读取，有符号和无符号解释分别是多少？ |
+| [地址与偏移](#配合-ida-使用) | 已知 RVA，对应的虚拟地址和文件偏移分别是多少？ |
+| [字段访问记录](#从观测数据推断结构体布局) | 哪些字段相互重叠？哪些空隙可能是对齐填充？ |
 
-**语法树从 1,206 个节点缩到 11 个。** 把完整的 `eval_mix` 函数交给 `expression_simplify`，一次调用就能把返回表达式化成下面这一行，并证明第四个参数 `d` 取任何值都不影响结果。
+**这条 x86-64 `call` 指令的目标地址是多少？** 假设地址 `0x140001020` 处的指令字节为 `E8 DB FF FF FF`，下一条指令从 `0x140001025` 开始。
 
-```c
-return ((a * b + c) ^ (b - a)) ^ 0x4d91U;
-```
-
-按 32 位无符号回绕运算，内置验证器证明了原式和化简结果对四个 `uint32_t` 参数的**所有取值组合**都等价。整个过程无需安装 C 编译器或 Z3。
+后四个字节按小端读作 `0xffffffdb`。地址是 64 位，指令里的相对位移是 32 位有符号数。`relative_target` 算出的位移为 **−37 字节**，目标地址为 **`0x140001000`**。
 
 <details>
-<summary><strong>试一个短例子</strong> · 17 个节点 → 3 个</summary>
-
-在[客户端配置](#快速开始)中启用 `MATH_MCP_TOOLSETS=default,symbolic`，将以下参数传给 `expression_simplify`。
+<summary>展开查看 <code>relative_target</code> 调用参数</summary>
 
 ```json
 {
-  "width": 32, "signed": false, "overflow": "wrap", "solver": "native",
-  "expression": "(x ^ y) + ((x & y) << 1) + ((z * (z + 1)) & 1)"
+  "instructionEnd": "0x140001025", "addressWidth": 64,
+  "displacement": "0xffffffdb", "displacementWidth": 32,
+  "displacementKind": "raw_bits", "strict": true
 }
 ```
 
-工具返回 `(x + y)`、`verified: true` 和 `eliminatedVariables: ["z"]`。前两项分别给出异或结果和进位，合起来就是加法。两个连续整数之积一定是偶数，所以最后一项的最低位恒为零。
+结果中的 `displacementBits` 保留原始位模式，`displacement` 给出有符号位移，`value` 给出目标地址。指令边界和原始字节仍需对照反汇编结果确认。
 
 </details>
-
-<details>
-<summary><strong>复现 eval_mix</strong> · 完整 C 输入与验证结果</summary>
-
-调用 `expression_simplify` 时设置 `syntax: "c_uint32"`、`width: 32`、`signed: false`、`overflow: "wrap"` 和 `solver: "native"`，将下方完整源码作为 `expression` 传入。
-
-```c
-#include <stdint.h>
-
-uint32_t eval_mix(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
-    return (((0xa13d8c14 * ((0x9e3779b9 * (
-        (0xe8ab7815 * (a & 0x71b3e92d) * (b & 0x9e42c576))
-      + (0x62d3a980 * (a & 0x71b3e92d) * (b & 0x61bd3a89))
-      + (0xb480de6e * (a & 0x8e4c16d2) * (b & 0x9e42c576))
-      + (0xdea90d3b * (a & 0x8e4c16d2) * (b & 0x61bd3a89))
-      + (0x4b7f2193 * (a ^ 0x71b3e92d) * (b & 0x9e42c576))
-      + (0x9d2c5681 * (a & 0x71b3e92d) * (b ^ 0x9e42c576))
-      + (0xefc6001f * (a | 0x71b3e92d) * (b & 0x61bd3a89))
-      + (0x3190f2a7 * (a & 0x8e4c16d2) * (b | 0x9e42c576))
-      + (0xa84f4e29 * (b & 0x9e42c576))
-      + (0x83bcdb8a * (a & 0x71b3e92d))
-      + (0xdf68c38d * (b & 0x61bd3a89))
-      + (0xfb67a406 * (a & 0x8e4c16d2))
-      ))
-      + (0x7f4a7c14 * ((((c >> 2) << 2) + (c & 3)) + (((((d + d + 1) * (d + d + 1) * (d + d + 1)) ^ (d + d + 1)) & 7) * ((a * c) + b))))
-      + (0x243f6a88 * (((-((((d + d + 1) * (d + d + 1)) >> 3) & 1)) & (~(((~a) | c) & (a | (~c))))) ^ ((~(-((((d + d + 1) * (d + d + 1)) >> 3) & 1))) & ((a | c) - (a & c)))))
-      + 0x31415926)
-   + 0xe9a3d94b * ((0x632be59c * ((0x740933cd + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * (0x7b470565 + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * (0x499b0c00 + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * (0xcaa00000 + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * 0xc0000000)))) * ((b ^ ((b << 9) & 0x6b3a5f00)) ^ (((b ^ ((b << 9) & 0x6b3a5f00)) << 9) & 0x6b3a5f00) ^ (((b ^ ((b << 9) & 0x6b3a5f00)) << 18) & 0x603a0000) ^ (((b ^ ((b << 9) & 0x6b3a5f00)) << 27) & 0x60000000))))
-      + (0x45d9f3b1 * (
-        (0xc71c71cb * (~(b & 0x5be0cd19) & (c ^ d))) +
-        (0xfffffffb * (~b & (c ^ d) & 0xa41f32e6)) +
-        (0x1c71c71a * (b & (c ^ 0x5be0cd19) & ~d)) +
-        (0x1c71c71e * ((b & 0x5be0cd19) ^ (c & d))) +
-        (0x71c71c72 * ((b ^ c) | (d & 0xa41f32e6))) +
-        (0x1c71c722 * (b & c & d & 0x5be0cd19)) +
-        (0xc71c71c8 * ((b | 0xa41f32e6) & (c ^ d))) +
-        (0x71c71c72 * ((b ^ 0x5be0cd19) & (c | ~d))) +
-        (0x55555557 * (~(b ^ d ^ 0x5be0cd19) & c)) +
-        (0x38e38e37 * ((b ^ c ^ 0x5be0cd19) & d)) +
-        (0x8e38e38e * (~(b | d) & (c | 0x5be0cd19))) +
-        (0xe38e38e4 * (c & (b | d) & 0xa41f32e6)) +
-        (0xaaaaaaa8 * ((b | 0x5be0cd19) & (c | d))) +
-        (0x1c71c71c * ((b | c) ^ (d & 0x5be0cd19))) +
-        (0x38e38e3a * ((b ^ d) & (c ^ 0x5be0cd19)))
-      ))
-      + (0x119de1f3 * (((((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) << 10) | ((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) >> 22)) ^ (((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) << 21) | ((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) >> 11)) ^ (((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) << 26) | ((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) >> 6))) ^ 0x51d1a2ec))
-      + 0x27182818)
-   + 0xd2d37423 * ((0x85a308d3 * (((~((~a) & (~((b & 0x33335555) + (b & 0xccccaaaa))))) * ((a | b) - (a ^ b))) + ((~((~a) | b)) * (~(a | (~b))))))
-      + (0x3c6ef372 * (c + (((d * (d + 1) * (d + 2) * (d + 3) * (d + 4) * (d + 5)) & 15) * (a ^ b))))
-      + (0xbb67ae85 * (((2 * (a | c)) - (a ^ c)) - ((a & c) << 1)))
-      + 0x16180339)
-   + 0xa804e535
-   + (((((d * d) + d) * (((d * d) + d) + 2)) & 7) * (b + c))) ^ ((((((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) << 6) | (((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) >> 26)) ^ ((((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) << 22) | (((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) >> 10)) ^ ((((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) << 27) | (((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) >> 5))) ^ 0xa06705d4) ^ 0x2e7a9c41) ^ (0x2e7a9c41 ^ (((d | 0x4d91) ^ (d & 0xffffb26e)) ^ (((((d << 1) + 1) * ((d << 1) + 1) * ((d << 1) + 1) * ((d << 1) + 1) * ((d << 1) + 1)) ^ ((d << 1) + 1)) & 15))));
-}
-```
-
-bitmath-mcp v0.10.0 实际返回的部分字段
-
-```json
-{
-  "before": { "shape": "general", "nodes": 1206, "repeatedSubexpressions": 348 },
-  "after": { "shape": "general", "nodes": 11, "repeatedSubexpressions": 0 },
-  "expression": "((((a * b) + c) ^ (b - a)) ^ 0x4d91)",
-  "eliminatedVariables": ["d"],
-  "verificationMethod": "word_algebra",
-  "verified": true
-}
-```
-
-</details>
-
-<details>
-<summary><strong>发布前验证</strong> · 14 个 C 函数，2,538,000 组对拍</summary>
-
-| v0.10.0 回归案例 | 化简前后节点数 | 化简结果说明 |
-| --- | ---: | --- |
-| 掩码乘积与循环移位 | 1,206 → 11 | `eval_mix` 的结果与 `d` 无关 |
-| 32 位与 64 位混合强转 | 789 → 13 | `a` 只取低 32 位，再做符号扩展 |
-| 可变循环移位 | 69 → 3 | 结果为 `a ^ 0x5a3cU`，与 `b`、`c` 无关 |
-| 扩宽乘法 | 115 → 3 | `(uint64_t)x * (uint64_t)y` 保留乘积的高 32 位 |
-
-节点数统计转换后的表达式。带局部变量的函数统计各次赋值右侧及返回表达式。节点减少的比例不能用来推断程序提速幅度。
-
-关闭 Z3 后，14 个开发样例均在各自的一次调用中完成化简。我们还用 Clang 将原始 C 和化简后的 C 分别编译为 WebAssembly，使用边界值和固定种子的随机输入进行独立对拍，**共 2,538,000 组，零差异**。这些样例参与过开发，结果反映的是回归测试覆盖情况。`verified` 的含义见[验证方法与适用范围](#定宽表达式等价性与化简按需启用)。
-
-</details>
-
-设置 `MATH_MCP_TOOLSETS=default,symbolic` 即可启用两个符号工具。已有自己的化简结果时，用 `expression_equivalence` 判等。找到反例时，工具会给出输入和两边的计算结果。返回 `unknown` 表示尚未判定。
 
 ## 快速开始
 
@@ -150,10 +62,10 @@ npx -y bitmath-mcp
 command = "npx"
 args = ["-y", "bitmath-mcp@0.10.0"]
 startup_timeout_sec = 60
-env = { MATH_MCP_TOOLSETS = "default,symbolic" }
+# env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
 
-最后一行在默认工具集的基础上启用 MBA 化简和等价验证。如需精简工具列表，可改为 `integer,address,expression,symbolic`。
+保留注释即可使用默认工具集。取消最后一行的注释，只加载整数、地址和表达式工具。需要 [MBA 化简](#mba-化简)时，在工具集列表中加上 `symbolic`。
 
 <details>
 <summary>使用 mcpServers 的客户端</summary>
@@ -163,8 +75,7 @@ env = { MATH_MCP_TOOLSETS = "default,symbolic" }
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "bitmath-mcp@0.10.0"],
-      "env": { "MATH_MCP_TOOLSETS": "default,symbolic" }
+      "args": ["-y", "bitmath-mcp@0.10.0"]
     }
   }
 }
@@ -355,6 +266,122 @@ npm ci
 | `validate_batch` | 返回计数、失败项和诊断信息，保留原下标，省略无警告且无需补充说明的成功项 |
 
 `evaluate` 沿用 `"format": "compact"`。只有 `fixed_width_integer` 使用 `signed` 和算术溢出策略。给 `bigint` 传位宽只影响位函数，不会限制算术结果。批量验证请比较实际计算字段，不能用 `ok` 或 `inputValidation` 代替。
+
+### MBA 化简
+
+可选的 `symbolic` 工具集可以化简混合布尔算术（MBA）表达式，并验证两个定宽算式是否等价。
+
+**语法树从 1,206 个节点缩到 11 个。** 把完整的 `eval_mix` 函数交给 `expression_simplify`，一次调用就能把返回表达式化成下面这一行，并证明第四个参数 `d` 取任何值都不影响结果。
+
+```c
+return ((a * b + c) ^ (b - a)) ^ 0x4d91U;
+```
+
+按 32 位无符号回绕运算，内置验证器证明了原式和化简结果对四个 `uint32_t` 参数的**所有取值组合**都等价。整个过程无需安装 C 编译器或 Z3。
+
+<details>
+<summary><strong>试一个短例子</strong> · 17 个节点 → 3 个</summary>
+
+在[客户端配置](#快速开始)中启用 `MATH_MCP_TOOLSETS=default,symbolic`，将以下参数传给 `expression_simplify`。
+
+```json
+{
+  "width": 32, "signed": false, "overflow": "wrap", "solver": "native",
+  "expression": "(x ^ y) + ((x & y) << 1) + ((z * (z + 1)) & 1)"
+}
+```
+
+工具返回 `(x + y)`、`verified: true` 和 `eliminatedVariables: ["z"]`。前两项分别给出异或结果和进位，合起来就是加法。两个连续整数之积一定是偶数，所以最后一项的最低位恒为零。
+
+</details>
+
+<details>
+<summary><strong>复现 eval_mix</strong> · 完整 C 输入与验证结果</summary>
+
+调用 `expression_simplify` 时设置 `syntax: "c_uint32"`、`width: 32`、`signed: false`、`overflow: "wrap"` 和 `solver: "native"`，将下方完整源码作为 `expression` 传入。
+
+```c
+#include <stdint.h>
+
+uint32_t eval_mix(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    return (((0xa13d8c14 * ((0x9e3779b9 * (
+        (0xe8ab7815 * (a & 0x71b3e92d) * (b & 0x9e42c576))
+      + (0x62d3a980 * (a & 0x71b3e92d) * (b & 0x61bd3a89))
+      + (0xb480de6e * (a & 0x8e4c16d2) * (b & 0x9e42c576))
+      + (0xdea90d3b * (a & 0x8e4c16d2) * (b & 0x61bd3a89))
+      + (0x4b7f2193 * (a ^ 0x71b3e92d) * (b & 0x9e42c576))
+      + (0x9d2c5681 * (a & 0x71b3e92d) * (b ^ 0x9e42c576))
+      + (0xefc6001f * (a | 0x71b3e92d) * (b & 0x61bd3a89))
+      + (0x3190f2a7 * (a & 0x8e4c16d2) * (b | 0x9e42c576))
+      + (0xa84f4e29 * (b & 0x9e42c576))
+      + (0x83bcdb8a * (a & 0x71b3e92d))
+      + (0xdf68c38d * (b & 0x61bd3a89))
+      + (0xfb67a406 * (a & 0x8e4c16d2))
+      ))
+      + (0x7f4a7c14 * ((((c >> 2) << 2) + (c & 3)) + (((((d + d + 1) * (d + d + 1) * (d + d + 1)) ^ (d + d + 1)) & 7) * ((a * c) + b))))
+      + (0x243f6a88 * (((-((((d + d + 1) * (d + d + 1)) >> 3) & 1)) & (~(((~a) | c) & (a | (~c))))) ^ ((~(-((((d + d + 1) * (d + d + 1)) >> 3) & 1))) & ((a | c) - (a & c)))))
+      + 0x31415926)
+   + 0xe9a3d94b * ((0x632be59c * ((0x740933cd + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * (0x7b470565 + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * (0x499b0c00 + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * (0xcaa00000 + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * 0xc0000000)))) * ((b ^ ((b << 9) & 0x6b3a5f00)) ^ (((b ^ ((b << 9) & 0x6b3a5f00)) << 9) & 0x6b3a5f00) ^ (((b ^ ((b << 9) & 0x6b3a5f00)) << 18) & 0x603a0000) ^ (((b ^ ((b << 9) & 0x6b3a5f00)) << 27) & 0x60000000))))
+      + (0x45d9f3b1 * (
+        (0xc71c71cb * (~(b & 0x5be0cd19) & (c ^ d))) +
+        (0xfffffffb * (~b & (c ^ d) & 0xa41f32e6)) +
+        (0x1c71c71a * (b & (c ^ 0x5be0cd19) & ~d)) +
+        (0x1c71c71e * ((b & 0x5be0cd19) ^ (c & d))) +
+        (0x71c71c72 * ((b ^ c) | (d & 0xa41f32e6))) +
+        (0x1c71c722 * (b & c & d & 0x5be0cd19)) +
+        (0xc71c71c8 * ((b | 0xa41f32e6) & (c ^ d))) +
+        (0x71c71c72 * ((b ^ 0x5be0cd19) & (c | ~d))) +
+        (0x55555557 * (~(b ^ d ^ 0x5be0cd19) & c)) +
+        (0x38e38e37 * ((b ^ c ^ 0x5be0cd19) & d)) +
+        (0x8e38e38e * (~(b | d) & (c | 0x5be0cd19))) +
+        (0xe38e38e4 * (c & (b | d) & 0xa41f32e6)) +
+        (0xaaaaaaa8 * ((b | 0x5be0cd19) & (c | d))) +
+        (0x1c71c71c * ((b | c) ^ (d & 0x5be0cd19))) +
+        (0x38e38e3a * ((b ^ d) & (c ^ 0x5be0cd19)))
+      ))
+      + (0x119de1f3 * (((((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) << 10) | ((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) >> 22)) ^ (((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) << 21) | ((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) >> 11)) ^ (((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) << 26) | ((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) >> 6))) ^ 0x51d1a2ec))
+      + 0x27182818)
+   + 0xd2d37423 * ((0x85a308d3 * (((~((~a) & (~((b & 0x33335555) + (b & 0xccccaaaa))))) * ((a | b) - (a ^ b))) + ((~((~a) | b)) * (~(a | (~b))))))
+      + (0x3c6ef372 * (c + (((d * (d + 1) * (d + 2) * (d + 3) * (d + 4) * (d + 5)) & 15) * (a ^ b))))
+      + (0xbb67ae85 * (((2 * (a | c)) - (a ^ c)) - ((a & c) << 1)))
+      + 0x16180339)
+   + 0xa804e535
+   + (((((d * d) + d) * (((d * d) + d) + 2)) & 7) * (b + c))) ^ ((((((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) << 6) | (((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) >> 26)) ^ ((((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) << 22) | (((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) >> 10)) ^ ((((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) << 27) | (((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) >> 5))) ^ 0xa06705d4) ^ 0x2e7a9c41) ^ (0x2e7a9c41 ^ (((d | 0x4d91) ^ (d & 0xffffb26e)) ^ (((((d << 1) + 1) * ((d << 1) + 1) * ((d << 1) + 1) * ((d << 1) + 1) * ((d << 1) + 1)) ^ ((d << 1) + 1)) & 15))));
+}
+```
+
+bitmath-mcp v0.10.0 实际返回的部分字段
+
+```json
+{
+  "before": { "shape": "general", "nodes": 1206, "repeatedSubexpressions": 348 },
+  "after": { "shape": "general", "nodes": 11, "repeatedSubexpressions": 0 },
+  "expression": "((((a * b) + c) ^ (b - a)) ^ 0x4d91)",
+  "eliminatedVariables": ["d"],
+  "verificationMethod": "word_algebra",
+  "verified": true
+}
+```
+
+</details>
+
+<details>
+<summary><strong>发布前验证</strong> · 14 个 C 函数，2,538,000 组对拍</summary>
+
+| v0.10.0 回归案例 | 化简前后节点数 | 化简结果说明 |
+| --- | ---: | --- |
+| 掩码乘积与循环移位 | 1,206 → 11 | `eval_mix` 的结果与 `d` 无关 |
+| 32 位与 64 位混合强转 | 789 → 13 | `a` 只取低 32 位，再做符号扩展 |
+| 可变循环移位 | 69 → 3 | 结果为 `a ^ 0x5a3cU`，与 `b`、`c` 无关 |
+| 扩宽乘法 | 115 → 3 | `(uint64_t)x * (uint64_t)y` 保留乘积的高 32 位 |
+
+节点数统计转换后的表达式。带局部变量的函数统计各次赋值右侧及返回表达式。节点减少的比例不能用来推断程序提速幅度。
+
+关闭 Z3 后，14 个开发样例均在各自的一次调用中完成化简。我们还用 Clang 将原始 C 和化简后的 C 分别编译为 WebAssembly，使用边界值和固定种子的随机输入进行独立对拍，**共 2,538,000 组，零差异**。这些样例参与过开发，结果反映的是回归测试覆盖情况。`verified` 的含义见[验证方法与适用范围](#定宽表达式等价性与化简按需启用)。
+
+</details>
+
+设置 `MATH_MCP_TOOLSETS=default,symbolic` 即可启用两个符号工具。已有自己的化简结果时，用 `expression_equivalence` 判等。找到反例时，工具会给出输入和两边的计算结果。返回 `unknown` 表示尚未判定。
 
 ### 定宽表达式等价性与化简（按需启用）
 

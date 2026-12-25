@@ -9,129 +9,40 @@
 </p>
 
 <p align="center">
-  <a href="#mba-simplification"><strong>MBA simplification</strong></a> &nbsp;·&nbsp;
-  <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
-  <a href="#working-with-binary-data">Binary data</a> &nbsp;·&nbsp;
+  <a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp;
+  <a href="#working-with-binary-data">Binary analysis</a> &nbsp;·&nbsp;
   <a href="#expressions">Expressions</a> &nbsp;·&nbsp;
+  <a href="#mba-simplification">MBA</a> &nbsp;·&nbsp;
   <a href="#toolsets">Toolsets</a> &nbsp;·&nbsp;
   <a href="#development">Development</a>
 </p>
 
-**bitmath-mcp** is a local MCP server for **mixed Boolean-arithmetic (MBA) simplification**, bit-vector equivalence checks and exact arithmetic for binary analysis. It builds on [Math MCP](https://github.com/EthanHenrickson/math-mcp).
+**bitmath-mcp** gives AI agents **exact arithmetic and data checks for reverse engineering**. It runs locally over MCP. Your disassembler or debugger supplies the bytes, addresses and types. bitmath-mcp checks what follows from them.
 
-## MBA simplification
+| Evidence | What the agent can check |
+| --- | --- |
+| [Memory bytes](#decode-bytes-and-check-the-interpretation) | Which signed and unsigned values fit the observed byte order? |
+| [Addresses and offsets](#require-explicit-inputs) | Which virtual address and file offset correspond to an RVA? |
+| [Field accesses](#reconstruct-a-structure-from-observations) | Which fields overlap, and where might there be padding? |
 
-**1,206 → 11 syntax tree nodes.** Given the full `eval_mix` function, one call to `expression_simplify` reduced its return expression to this line and proved that changing `d` cannot affect the result.
+**Where does this x86-64 call go?** In this example, the instruction at `0x140001020` is `E8 DB FF FF FF`. The next instruction starts at `0x140001025`.
 
-```c
-return ((a * b + c) ^ (b - a)) ^ 0x4d91U;
-```
-
-The built-in solver verified the result for **every** combination of four `uint32_t` inputs under 32-bit wrapping arithmetic. No C compiler or Z3 installation was needed.
+The address is 64 bits wide, but the displacement is a signed 32-bit integer. Read the last four bytes in little-endian order to get `0xffffffdb`. `relative_target` interprets that as **−37 bytes** from the next instruction, so the call lands at **`0x140001000`**.
 
 <details>
-<summary><strong>Try a small example</strong> · 17 nodes → 3</summary>
-
-Enable `MATH_MCP_TOOLSETS=default,symbolic` in your [client configuration](#quick-start). Pass these arguments to `expression_simplify`.
+<summary>Reproduce the calculation with <code>relative_target</code></summary>
 
 ```json
 {
-  "width": 32, "signed": false, "overflow": "wrap", "solver": "native",
-  "expression": "(x ^ y) + ((x & y) << 1) + ((z * (z + 1)) & 1)"
+  "instructionEnd": "0x140001025", "addressWidth": 64,
+  "displacement": "0xffffffdb", "displacementWidth": 32,
+  "displacementKind": "raw_bits", "strict": true
 }
 ```
 
-The tool returns `(x + y)` with `verified: true` and `eliminatedVariables: ["z"]`. The XOR and carry terms reconstruct addition. The product of consecutive integers is even, so its low bit is always zero.
+The response preserves the encoded bits in `displacementBits`, the signed offset in `displacement` and the destination in `value`.
 
 </details>
-
-<details>
-<summary><strong>Reproduce eval_mix</strong> · Full C input and verification result</summary>
-
-Call `expression_simplify` with `syntax: "c_uint32"`, `width: 32`, `signed: false`, `overflow: "wrap"` and `solver: "native"`. Pass the full source below as `expression`.
-
-```c
-#include <stdint.h>
-
-uint32_t eval_mix(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
-    return (((0xa13d8c14 * ((0x9e3779b9 * (
-        (0xe8ab7815 * (a & 0x71b3e92d) * (b & 0x9e42c576))
-      + (0x62d3a980 * (a & 0x71b3e92d) * (b & 0x61bd3a89))
-      + (0xb480de6e * (a & 0x8e4c16d2) * (b & 0x9e42c576))
-      + (0xdea90d3b * (a & 0x8e4c16d2) * (b & 0x61bd3a89))
-      + (0x4b7f2193 * (a ^ 0x71b3e92d) * (b & 0x9e42c576))
-      + (0x9d2c5681 * (a & 0x71b3e92d) * (b ^ 0x9e42c576))
-      + (0xefc6001f * (a | 0x71b3e92d) * (b & 0x61bd3a89))
-      + (0x3190f2a7 * (a & 0x8e4c16d2) * (b | 0x9e42c576))
-      + (0xa84f4e29 * (b & 0x9e42c576))
-      + (0x83bcdb8a * (a & 0x71b3e92d))
-      + (0xdf68c38d * (b & 0x61bd3a89))
-      + (0xfb67a406 * (a & 0x8e4c16d2))
-      ))
-      + (0x7f4a7c14 * ((((c >> 2) << 2) + (c & 3)) + (((((d + d + 1) * (d + d + 1) * (d + d + 1)) ^ (d + d + 1)) & 7) * ((a * c) + b))))
-      + (0x243f6a88 * (((-((((d + d + 1) * (d + d + 1)) >> 3) & 1)) & (~(((~a) | c) & (a | (~c))))) ^ ((~(-((((d + d + 1) * (d + d + 1)) >> 3) & 1))) & ((a | c) - (a & c)))))
-      + 0x31415926)
-   + 0xe9a3d94b * ((0x632be59c * ((0x740933cd + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * (0x7b470565 + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * (0x499b0c00 + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * (0xcaa00000 + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * 0xc0000000)))) * ((b ^ ((b << 9) & 0x6b3a5f00)) ^ (((b ^ ((b << 9) & 0x6b3a5f00)) << 9) & 0x6b3a5f00) ^ (((b ^ ((b << 9) & 0x6b3a5f00)) << 18) & 0x603a0000) ^ (((b ^ ((b << 9) & 0x6b3a5f00)) << 27) & 0x60000000))))
-      + (0x45d9f3b1 * (
-        (0xc71c71cb * (~(b & 0x5be0cd19) & (c ^ d))) +
-        (0xfffffffb * (~b & (c ^ d) & 0xa41f32e6)) +
-        (0x1c71c71a * (b & (c ^ 0x5be0cd19) & ~d)) +
-        (0x1c71c71e * ((b & 0x5be0cd19) ^ (c & d))) +
-        (0x71c71c72 * ((b ^ c) | (d & 0xa41f32e6))) +
-        (0x1c71c722 * (b & c & d & 0x5be0cd19)) +
-        (0xc71c71c8 * ((b | 0xa41f32e6) & (c ^ d))) +
-        (0x71c71c72 * ((b ^ 0x5be0cd19) & (c | ~d))) +
-        (0x55555557 * (~(b ^ d ^ 0x5be0cd19) & c)) +
-        (0x38e38e37 * ((b ^ c ^ 0x5be0cd19) & d)) +
-        (0x8e38e38e * (~(b | d) & (c | 0x5be0cd19))) +
-        (0xe38e38e4 * (c & (b | d) & 0xa41f32e6)) +
-        (0xaaaaaaa8 * ((b | 0x5be0cd19) & (c | d))) +
-        (0x1c71c71c * ((b | c) ^ (d & 0x5be0cd19))) +
-        (0x38e38e3a * ((b ^ d) & (c ^ 0x5be0cd19)))
-      ))
-      + (0x119de1f3 * (((((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) << 10) | ((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) >> 22)) ^ (((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) << 21) | ((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) >> 11)) ^ (((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) << 26) | ((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) >> 6))) ^ 0x51d1a2ec))
-      + 0x27182818)
-   + 0xd2d37423 * ((0x85a308d3 * (((~((~a) & (~((b & 0x33335555) + (b & 0xccccaaaa))))) * ((a | b) - (a ^ b))) + ((~((~a) | b)) * (~(a | (~b))))))
-      + (0x3c6ef372 * (c + (((d * (d + 1) * (d + 2) * (d + 3) * (d + 4) * (d + 5)) & 15) * (a ^ b))))
-      + (0xbb67ae85 * (((2 * (a | c)) - (a ^ c)) - ((a & c) << 1)))
-      + 0x16180339)
-   + 0xa804e535
-   + (((((d * d) + d) * (((d * d) + d) + 2)) & 7) * (b + c))) ^ ((((((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) << 6) | (((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) >> 26)) ^ ((((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) << 22) | (((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) >> 10)) ^ ((((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) << 27) | (((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) >> 5))) ^ 0xa06705d4) ^ 0x2e7a9c41) ^ (0x2e7a9c41 ^ (((d | 0x4d91) ^ (d & 0xffffb26e)) ^ (((((d << 1) + 1) * ((d << 1) + 1) * ((d << 1) + 1) * ((d << 1) + 1) * ((d << 1) + 1)) ^ ((d << 1) + 1)) & 15))));
-}
-```
-
-Selected fields returned by bitmath-mcp v0.10.0
-
-```json
-{
-  "before": { "shape": "general", "nodes": 1206, "repeatedSubexpressions": 348 },
-  "after": { "shape": "general", "nodes": 11, "repeatedSubexpressions": 0 },
-  "expression": "((((a * b) + c) ^ (b - a)) ^ 0x4d91)",
-  "eliminatedVariables": ["d"],
-  "verificationMethod": "word_algebra",
-  "verified": true
-}
-```
-
-</details>
-
-<details>
-<summary><strong>Release checks</strong> · 14 C functions, 2,538,000 comparisons</summary>
-
-| v0.10.0 regression case | Nodes before → after | What the simplifier found |
-| --- | ---: | --- |
-| Masked products and rotations | 1,206 → 11 | `d` has no effect on `eval_mix` |
-| Mixed 32-bit and 64-bit casts | 789 → 13 | Only the low 32 bits of `a` matter, with sign extension |
-| Variable rotations | 69 → 3 | `a ^ 0x5a3cU` is independent of `b` and `c` |
-| Widened multiplication | 115 → 3 | `(uint64_t)x * (uint64_t)y` preserves the high half |
-
-Node counts describe the translated expressions. For functions with locals, the input count covers assignment right-hand sides and the return expression. A smaller tree does not predict runtime speed.
-
-All 14 development examples simplified in one call each with Z3 disabled. As a separate check, we compiled the original and simplified C functions with Clang to WebAssembly. Across the suite, **2,538,000 boundary and seeded random comparisons produced zero mismatches**. These cases were used during development, so they measure regression coverage. See [proof methods and limits](#check-fixed-width-identities-opt-in) for what `verified` means.
-
-</details>
-
-Enable the two symbolic tools with `MATH_MCP_TOOLSETS=default,symbolic`. Use `expression_equivalence` to check your own rewrite. If the expressions differ, a counterexample shows the inputs and both results. An `unknown` result leaves the question open.
 
 ## Quick start
 
@@ -152,10 +63,10 @@ Add this table to [`~/.codex/config.toml`](https://developers.openai.com/codex/m
 command = "npx"
 args = ["-y", "bitmath-mcp@0.10.0"]
 startup_timeout_sec = 60
-env = { MATH_MCP_TOOLSETS = "default,symbolic" }
+# env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
 
-The `env` line adds MBA simplification and equivalence checking to the default tools. For a smaller binary analysis toolset, use `integer,address,expression,symbolic`.
+Leave `env` commented for the default tools. Uncomment it to limit discovery to integer, address and expression tools. For [MBA simplification](#mba-simplification), add `symbolic` to your toolsets.
 
 <details>
 <summary>Clients that use mcpServers JSON</summary>
@@ -165,8 +76,7 @@ The `env` line adds MBA simplification and equivalence checking to the default t
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "bitmath-mcp@0.10.0"],
-      "env": { "MATH_MCP_TOOLSETS": "default,symbolic" }
+      "args": ["-y", "bitmath-mcp@0.10.0"]
     }
   }
 }
@@ -182,8 +92,7 @@ The `env` line adds MBA simplification and equivalence checking to the default t
   "mcp": {
     "bitmath-mcp": {
       "type": "local",
-      "command": ["npx", "-y", "bitmath-mcp@0.10.0"],
-      "environment": { "MATH_MCP_TOOLSETS": "default,symbolic" }
+      "command": ["npx", "-y", "bitmath-mcp@0.10.0"]
     }
   }
 }
@@ -490,6 +399,122 @@ The compact response contains `"values": ["0x20","0x28","0x30","0x38"]`. Ranges 
 - Limits are 4096 characters, 256 tokens and 64 nesting levels per formula, 64 named steps per request and 256 inputs per batch. Fixed widths range from 1 to 1024 bits.
 
 </details>
+
+### MBA simplification
+
+The optional `symbolic` toolset simplifies mixed Boolean-arithmetic (MBA) expressions and checks whether two fixed-width formulas agree.
+
+**1,206 → 11 syntax tree nodes.** Given the full `eval_mix` function, one call to `expression_simplify` reduced its return expression to this line and proved that changing `d` cannot affect the result.
+
+```c
+return ((a * b + c) ^ (b - a)) ^ 0x4d91U;
+```
+
+The built-in solver verified the result for **every** combination of four `uint32_t` inputs under 32-bit wrapping arithmetic. No C compiler or Z3 installation was needed.
+
+<details>
+<summary><strong>Try a small example</strong> · 17 nodes → 3</summary>
+
+Enable `MATH_MCP_TOOLSETS=default,symbolic` in your [client configuration](#quick-start). Pass these arguments to `expression_simplify`.
+
+```json
+{
+  "width": 32, "signed": false, "overflow": "wrap", "solver": "native",
+  "expression": "(x ^ y) + ((x & y) << 1) + ((z * (z + 1)) & 1)"
+}
+```
+
+The tool returns `(x + y)` with `verified: true` and `eliminatedVariables: ["z"]`. The XOR and carry terms reconstruct addition. The product of consecutive integers is even, so its low bit is always zero.
+
+</details>
+
+<details>
+<summary><strong>Reproduce eval_mix</strong> · Full C input and verification result</summary>
+
+Call `expression_simplify` with `syntax: "c_uint32"`, `width: 32`, `signed: false`, `overflow: "wrap"` and `solver: "native"`. Pass the full source below as `expression`.
+
+```c
+#include <stdint.h>
+
+uint32_t eval_mix(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    return (((0xa13d8c14 * ((0x9e3779b9 * (
+        (0xe8ab7815 * (a & 0x71b3e92d) * (b & 0x9e42c576))
+      + (0x62d3a980 * (a & 0x71b3e92d) * (b & 0x61bd3a89))
+      + (0xb480de6e * (a & 0x8e4c16d2) * (b & 0x9e42c576))
+      + (0xdea90d3b * (a & 0x8e4c16d2) * (b & 0x61bd3a89))
+      + (0x4b7f2193 * (a ^ 0x71b3e92d) * (b & 0x9e42c576))
+      + (0x9d2c5681 * (a & 0x71b3e92d) * (b ^ 0x9e42c576))
+      + (0xefc6001f * (a | 0x71b3e92d) * (b & 0x61bd3a89))
+      + (0x3190f2a7 * (a & 0x8e4c16d2) * (b | 0x9e42c576))
+      + (0xa84f4e29 * (b & 0x9e42c576))
+      + (0x83bcdb8a * (a & 0x71b3e92d))
+      + (0xdf68c38d * (b & 0x61bd3a89))
+      + (0xfb67a406 * (a & 0x8e4c16d2))
+      ))
+      + (0x7f4a7c14 * ((((c >> 2) << 2) + (c & 3)) + (((((d + d + 1) * (d + d + 1) * (d + d + 1)) ^ (d + d + 1)) & 7) * ((a * c) + b))))
+      + (0x243f6a88 * (((-((((d + d + 1) * (d + d + 1)) >> 3) & 1)) & (~(((~a) | c) & (a | (~c))))) ^ ((~(-((((d + d + 1) * (d + d + 1)) >> 3) & 1))) & ((a | c) - (a & c)))))
+      + 0x31415926)
+   + 0xe9a3d94b * ((0x632be59c * ((0x740933cd + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * (0x7b470565 + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * (0x499b0c00 + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * (0xcaa00000 + (0x20b88400 * a * a + 0x2c1b3c6d * a + 0x517cc1b7) * 0xc0000000)))) * ((b ^ ((b << 9) & 0x6b3a5f00)) ^ (((b ^ ((b << 9) & 0x6b3a5f00)) << 9) & 0x6b3a5f00) ^ (((b ^ ((b << 9) & 0x6b3a5f00)) << 18) & 0x603a0000) ^ (((b ^ ((b << 9) & 0x6b3a5f00)) << 27) & 0x60000000))))
+      + (0x45d9f3b1 * (
+        (0xc71c71cb * (~(b & 0x5be0cd19) & (c ^ d))) +
+        (0xfffffffb * (~b & (c ^ d) & 0xa41f32e6)) +
+        (0x1c71c71a * (b & (c ^ 0x5be0cd19) & ~d)) +
+        (0x1c71c71e * ((b & 0x5be0cd19) ^ (c & d))) +
+        (0x71c71c72 * ((b ^ c) | (d & 0xa41f32e6))) +
+        (0x1c71c722 * (b & c & d & 0x5be0cd19)) +
+        (0xc71c71c8 * ((b | 0xa41f32e6) & (c ^ d))) +
+        (0x71c71c72 * ((b ^ 0x5be0cd19) & (c | ~d))) +
+        (0x55555557 * (~(b ^ d ^ 0x5be0cd19) & c)) +
+        (0x38e38e37 * ((b ^ c ^ 0x5be0cd19) & d)) +
+        (0x8e38e38e * (~(b | d) & (c | 0x5be0cd19))) +
+        (0xe38e38e4 * (c & (b | d) & 0xa41f32e6)) +
+        (0xaaaaaaa8 * ((b | 0x5be0cd19) & (c | d))) +
+        (0x1c71c71c * ((b | c) ^ (d & 0x5be0cd19))) +
+        (0x38e38e3a * ((b ^ d) & (c ^ 0x5be0cd19)))
+      ))
+      + (0x119de1f3 * (((((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) << 10) | ((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) >> 22)) ^ (((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) << 21) | ((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) >> 11)) ^ (((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) << 26) | ((((a ^ c) ^ (((a ^ c) << 11) | ((a ^ c) >> 21)) ^ (((a ^ c) << 16) | ((a ^ c) >> 16))) ^ 0x7e2a91b3) >> 6))) ^ 0x51d1a2ec))
+      + 0x27182818)
+   + 0xd2d37423 * ((0x85a308d3 * (((~((~a) & (~((b & 0x33335555) + (b & 0xccccaaaa))))) * ((a | b) - (a ^ b))) + ((~((~a) | b)) * (~(a | (~b))))))
+      + (0x3c6ef372 * (c + (((d * (d + 1) * (d + 2) * (d + 3) * (d + 4) * (d + 5)) & 15) * (a ^ b))))
+      + (0xbb67ae85 * (((2 * (a | c)) - (a ^ c)) - ((a & c) << 1)))
+      + 0x16180339)
+   + 0xa804e535
+   + (((((d * d) + d) * (((d * d) + d) + 2)) & 7) * (b + c))) ^ ((((((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) << 6) | (((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) >> 26)) ^ ((((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) << 22) | (((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) >> 10)) ^ ((((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) << 27) | (((((b & (~a)) - ((~b) & a)) ^ ((((b & (~a)) - ((~b) & a)) << 5) | (((b & (~a)) - ((~b) & a)) >> 27)) ^ ((((b & (~a)) - ((~b) & a)) << 16) | (((b & (~a)) - ((~b) & a)) >> 16))) ^ 0xa9531f27) >> 5))) ^ 0xa06705d4) ^ 0x2e7a9c41) ^ (0x2e7a9c41 ^ (((d | 0x4d91) ^ (d & 0xffffb26e)) ^ (((((d << 1) + 1) * ((d << 1) + 1) * ((d << 1) + 1) * ((d << 1) + 1) * ((d << 1) + 1)) ^ ((d << 1) + 1)) & 15))));
+}
+```
+
+Selected fields returned by bitmath-mcp v0.10.0
+
+```json
+{
+  "before": { "shape": "general", "nodes": 1206, "repeatedSubexpressions": 348 },
+  "after": { "shape": "general", "nodes": 11, "repeatedSubexpressions": 0 },
+  "expression": "((((a * b) + c) ^ (b - a)) ^ 0x4d91)",
+  "eliminatedVariables": ["d"],
+  "verificationMethod": "word_algebra",
+  "verified": true
+}
+```
+
+</details>
+
+<details>
+<summary><strong>Release checks</strong> · 14 C functions, 2,538,000 comparisons</summary>
+
+| v0.10.0 regression case | Nodes before → after | What the simplifier found |
+| --- | ---: | --- |
+| Masked products and rotations | 1,206 → 11 | `d` has no effect on `eval_mix` |
+| Mixed 32-bit and 64-bit casts | 789 → 13 | Only the low 32 bits of `a` matter, with sign extension |
+| Variable rotations | 69 → 3 | `a ^ 0x5a3cU` is independent of `b` and `c` |
+| Widened multiplication | 115 → 3 | `(uint64_t)x * (uint64_t)y` preserves the high half |
+
+Node counts describe the translated expressions. For functions with locals, the input count covers assignment right-hand sides and the return expression. A smaller tree does not predict runtime speed.
+
+All 14 development examples simplified in one call each with Z3 disabled. As a separate check, we compiled the original and simplified C functions with Clang to WebAssembly. Across the suite, **2,538,000 boundary and seeded random comparisons produced zero mismatches**. These cases were used during development, so they measure regression coverage. See [proof methods and limits](#check-fixed-width-identities-opt-in) for what `verified` means.
+
+</details>
+
+Enable the two symbolic tools with `MATH_MCP_TOOLSETS=default,symbolic`. Use `expression_equivalence` to check your own rewrite. If the expressions differ, a counterexample shows the inputs and both results. An `unknown` result leaves the question open.
 
 ### Check fixed-width identities (opt-in)
 
