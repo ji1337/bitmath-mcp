@@ -1,4 +1,4 @@
-import { parseExpression } from "./Expression.js";
+import { parseWordExpression } from "./Expression.js";
 import { NumericError, parseInteger } from "./Numeric.js";
 // A deliberately narrow C input format. Parse text only: no compiler, file
 // access, preprocessing, calls or statements other than one return.
@@ -64,6 +64,6 @@ export function unsignedReturn(source) {
             return fail("Signed constant arithmetic is outside the uint32_t subset");
         return true;
     }
-    check(parseExpression(expression, 2048));
+    check(parseWordExpression(expression));
     return { expression, functionName: match[1], parameters: [...parameters] };
 }

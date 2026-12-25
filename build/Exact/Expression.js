@@ -17,8 +17,11 @@ const NUMBER_FUNCTIONS = {
     floor: Math.floor, ceil: Math.ceil, round: Math.round, trunc: Math.trunc,
     round_away: value => value < 0 ? -Math.round(-value) : Math.round(value)
 };
-function lex(expression, maxTokens = 256) {
-    if (expression.length > 4096)
+export const SYMBOLIC_LIMITS = { characters: 16384, tokens: 8192 };
+const evaluationLimits = { characters: 4096, tokens: 256 };
+function lex(expression, limits) {
+    const maxTokens = limits.tokens;
+    if (expression.length > limits.characters)
         throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression is too long");
     const tokens = [];
     for (let i = 0; i < expression.length;) {
@@ -606,8 +609,25 @@ function evaluateAst(ast, options, bindings) {
         evaluator.warnings.add(`Intermediate overflow handled with ${options.overflow ?? "error"}`);
     return { value, evaluator };
 }
-export function parseExpression(expression, maxTokens = 256) {
-    return new Parser(lex(expression, maxTokens)).parse();
+export function parseExpression(expression) {
+    return new Parser(lex(expression, evaluationLimits)).parse();
+}
+export function parseWordExpression(expression) {
+    const ast = new Parser(lex(expression, SYMBOLIC_LIMITS)).parse();
+    // A flat left-associative chain can exceed the tree depth limit without
+    // deep parser recursion. Check before any recursive rendering or C checks.
+    function checkDepth(node, depth) {
+        if (depth > 64)
+            throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
+        if (node.type === "unary")
+            checkDepth(node.child, depth + 1);
+        if (node.type === "binary") {
+            checkDepth(node.left, depth + 1);
+            checkDepth(node.right, depth + 1);
+        }
+    }
+    checkDepth(ast, 0);
+    return ast;
 }
 // The symbolic tools use the same literal, signed mask and wrap semantics as evaluate.
 export function evaluateWord(node, width, signed, variables, mask = false) {

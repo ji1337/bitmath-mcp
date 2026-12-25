@@ -1,4 +1,4 @@
-import { evaluateWord, isStepName, parseExpression, show } from "./Expression.js";
+import { evaluateWord, isStepName, parseWordExpression, show } from "./Expression.js";
 import { formatBits, NumericError, rawBits } from "./Numeric.js";
 import { abstractWords, synthesize } from "./WordSynthesis.js";
 import { proveWithZ3 } from "./WordSolver.js";
@@ -9,12 +9,10 @@ import { proveWithDiagram } from "./WordDecision.js";
 // of such contributions modulo 2^width. Arithmetic inside a bitwise operation
 // can mix positions, so it must not inherit this property.
 function inspect(text, options) {
-    const ast = parseExpression(text, 2048);
+    const ast = parseWordExpression(text);
     const names = new Set(), seen = new Set();
     let nodes = 0, repeated = 0;
-    function visit(node, depth = 0) {
-        if (depth > 64)
-            throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
+    function visit(node) {
         nodes++;
         if (node.type === "literal")
             return "constant";
@@ -33,21 +31,21 @@ function inspect(text, options) {
         if (node.type === "unary") {
             if (node.op === "!")
                 throw new NumericError("UNSUPPORTED", "Boolean negation is not a word operation");
-            const shape = visit(node.child, depth + 1);
+            const shape = visit(node.child);
             return node.op === "-" && shape === "bitwise" ? "additive" : shape;
         }
         if (["<<", ">>", ">>>"].includes(node.op)) {
             if (node.right.type !== "literal")
                 throw new NumericError("UNSUPPORTED", "Shifts require a literal count");
-            const shape = visit(node.left, depth + 1);
-            visit(node.right, depth + 1);
+            const shape = visit(node.left);
+            visit(node.right);
             if (shape === "constant")
                 return shape;
             return node.op === "<<" && shape !== "general" ? "additive" : "general";
         }
         if (!["+", "-", "*", "&", "|", "^"].includes(node.op))
             throw new NumericError("UNSUPPORTED", `Unsupported operator: ${node.op}`);
-        const a = visit(node.left, depth + 1), b = visit(node.right, depth + 1);
+        const a = visit(node.left), b = visit(node.right);
         if (a === "constant" && b === "constant")
             return "constant";
         if (a === "general" || b === "general")
@@ -76,7 +74,7 @@ function unsupported(error) {
 export function expressionEquivalence(left, right, options, maxCases, solver) {
     if (solver !== "native")
         return compareWords(left, right, options, maxCases, true, solver);
-    const result = compareWords(left, right, options, maxCases, true);
+    const result = compareWords(left, right, options, maxCases, "native");
     if (result.status !== "unknown")
         return result;
     const fallback = compareWords(left, right, options, maxCases, true, "bdd");
@@ -114,10 +112,11 @@ function compareWords(left, right, options, maxCases, algebra, solver) {
     const limit = Math.min(maxCases, Math.floor(1_000_000 / (a.nodes + b.nodes)));
     let residueCases = 0;
     if (algebra && !signed && !additive && required > BigInt(limit)) {
-        const difference = normalizeWord({ type: "binary", op: "-", left: a.ast, right: b.ast }, width, Math.floor(limit / 2));
+        const difference = normalizeWord({ type: "binary", op: "-", left: a.ast, right: b.ast }, width, Math.floor(limit / 2), algebra === "native");
         residueCases = difference.checked;
         if (difference.ast.type === "literal" && difference.ast.text === "0") {
-            return { ...facts, method: "word_algebra", checked: residueCases, status: "verified", verified: true, equivalent: true };
+            return { ...facts, method: difference.projections ? "word_algebra_bdd" : "word_algebra",
+                checked: residueCases, status: "verified", verified: true, equivalent: true };
         }
     }
     const input = Object.create(null);
@@ -236,7 +235,8 @@ export function expressionSimplify(expression, options, maxCases, solver, syntax
     const facts = { ...base, before: summary(info), variables: info.names,
         ...(input ? { syntax, functionName: input.functionName, parameters: input.parameters } : {}),
         ...(info.warnings.length ? { warnings: info.warnings } : {}) };
-    const budget = Math.min(maxCases, Math.floor(1_000_000 / (2 * info.nodes)));
+    let budget = Math.min(maxCases, Math.floor(1_000_000 / (2 * info.nodes)));
+    let blocks = 0, projections = 0;
     let checked = 0, exhausted = false;
     let deferred;
     const cache = new Map();
@@ -371,7 +371,9 @@ export function expressionSimplify(expression, options, maxCases, solver, syntax
     let start = info, source = expression;
     const reducedRoot = !options.signed && info.shape === "general" && info.nodes > 5 ? reduce(info, options) : undefined;
     if (reducedRoot && (reducedRoot.type === "binary" || reducedRoot.type === "unary")) {
-        const algebra = normalizeWord(reducedRoot, options.width, budget);
+        const algebra = normalizeWord(reducedRoot, options.width, budget, solver === "native");
+        blocks = algebra.blocks;
+        projections = algebra.projections;
         checked += algebra.checked;
         exhausted ||= algebra.limited;
         const reduced = show(algebra.ast);
@@ -379,11 +381,14 @@ export function expressionSimplify(expression, options, maxCases, solver, syntax
         if (parsed && parsed.nodes < info.nodes) {
             start = parsed;
             source = reduced;
+            // Charge work already done at the original size. Smaller trees
+            // can use more of the remaining assignments within the same cap.
+            budget = Math.min(maxCases, checked + Math.floor((500_000 - checked * info.nodes) / start.nodes));
         }
     }
     let { best, after, method } = optimize(source, start);
     if (start !== info && method === "unchanged")
-        method = "word_algebra";
+        method = projections ? "word_algebra_bdd" : "word_algebra";
     let verificationMethod;
     const candidate = best === expression ? deferred?.text : best;
     if (solver && candidate !== undefined) {
@@ -403,6 +408,7 @@ export function expressionSimplify(expression, options, maxCases, solver, syntax
     }
     const changed = best !== expression;
     return { ...facts, status: changed ? "verified" : "unchanged", expression: best, changed,
+        ...(blocks > 1 ? { blocks } : {}), ...(projections ? { projections } : {}),
         eliminatedVariables: info.names.filter(name => !after.names.includes(name)),
         ...(solver && changed ? { verification: solver, verificationMethod } : {}),
         verified: changed, method, checked, after: summary(after), budgetExhausted: exhausted || checked >= budget && !changed };

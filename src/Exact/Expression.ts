@@ -36,8 +36,12 @@ const NUMBER_FUNCTIONS: Record<string, (...args: number[]) => number> = {
     round_away: value => value < 0 ? -Math.round(-value) : Math.round(value)
 };
 
-function lex(expression: string, maxTokens = 256): Token[] {
-    if (expression.length > 4096) throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression is too long");
+export const SYMBOLIC_LIMITS = { characters: 16384, tokens: 8192 } as const;
+const evaluationLimits = { characters: 4096, tokens: 256 };
+
+function lex(expression: string, limits: typeof evaluationLimits): Token[] {
+    const maxTokens = limits.tokens;
+    if (expression.length > limits.characters) throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression is too long");
     const tokens: Token[] = [];
     for (let i = 0; i < expression.length;) {
         if (/\s/.test(expression[i])) { i++; continue; }
@@ -528,8 +532,24 @@ function evaluateAst(ast: Ast, options: ExpressionOptions, bindings?: ReadonlyMa
     return { value, evaluator };
 }
 
-export function parseExpression(expression: string, maxTokens = 256) {
-    return new Parser(lex(expression, maxTokens)).parse();
+export function parseExpression(expression: string) {
+    return new Parser(lex(expression, evaluationLimits)).parse();
+}
+
+export function parseWordExpression(expression: string) {
+    const ast = new Parser(lex(expression, SYMBOLIC_LIMITS)).parse();
+    // A flat left-associative chain can exceed the tree depth limit without
+    // deep parser recursion. Check before any recursive rendering or C checks.
+    function checkDepth(node: Ast, depth: number) {
+        if (depth > 64) throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
+        if (node.type === "unary") checkDepth(node.child, depth + 1);
+        if (node.type === "binary") {
+            checkDepth(node.left, depth + 1);
+            checkDepth(node.right, depth + 1);
+        }
+    }
+    checkDepth(ast, 0);
+    return ast;
 }
 
 // The symbolic tools use the same literal, signed mask and wrap semantics as evaluate.

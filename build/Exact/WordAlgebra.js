@@ -1,5 +1,6 @@
 import { evaluateWord, show } from "./Expression.js";
 import { parseInteger } from "./Numeric.js";
+import { simpleWord } from "./WordDecision.js";
 const literal = (n) => ({ type: "literal", text: n > 255n ? "0x" + n.toString(16) : String(n) });
 const binary = (op, left, right) => ({ type: "binary", op, left, right });
 const numberOf = (a) => a.type === "literal" ? parseInteger(a.text) : undefined;
@@ -12,10 +13,78 @@ function cost(a) {
     return 1;
 }
 const limit = Symbol("expansion limit");
-export function normalizeWord(root, width, caseBudget) {
+// A proved replacement of a word is valid in every parent operation. Give
+// large siblings separate expansion budgets and reuse identical subtrees.
+export function normalizeWord(root, width, caseBudget, native = false) {
+    const cache = new Map();
+    const sizes = new WeakMap();
+    function size(n) {
+        const hit = sizes.get(n);
+        if (hit)
+            return hit;
+        const count = n.type === "binary" ? 1 + size(n.left) + size(n.right) : n.type === "unary" ? 1 + size(n.child) : 1;
+        sizes.set(n, count);
+        return count;
+    }
+    let checked = 0, blocks = 0, limited = false, projections = 0, attempts = 0;
+    const maxBlocks = Math.min(48, 2 * Math.ceil(size(root) / 64) + (native ? 5 : 1));
+    function project(n) {
+        if (!native || width > 128 || attempts >= 10 || size(n) < 5 || size(n) > 128)
+            return n;
+        const names = new Set();
+        function collect(a) {
+            if (a.type === "variable")
+                names.add(a.text);
+            if (a.type === "unary")
+                collect(a.child);
+            if (a.type === "binary") {
+                collect(a.left);
+                collect(a.right);
+            }
+        }
+        collect(n);
+        if (names.size > 6)
+            return n;
+        attempts++;
+        const simpler = simpleWord(n, width, [...names]);
+        if (simpler)
+            projections++;
+        return simpler ?? n;
+    }
+    function visit(node, allowance, slots) {
+        if (size(node) <= 1)
+            return node;
+        const key = show(node);
+        const hit = cache.get(key);
+        if (hit)
+            return hit;
+        const start = checked;
+        let input = node;
+        // Reserve a slot for every parent. Pass unused assignments from
+        // the left child to the right, then to the recombined expression.
+        if (node.type === "binary" && slots >= 3 && (size(node) > 256 ||
+            (native && node === root && node.op === "-") ||
+            (native && node.op === "*" && node.left.type !== "literal" && node.right.type !== "literal"))) {
+            const share = size(node.left) / (size(node) - 1);
+            const leftSlots = 1 + Math.round((slots - 3) * share);
+            const left = visit(node.left, Math.floor(allowance * share), leftSlots);
+            const right = visit(node.right, allowance - (checked - start), slots - 1 - leftSlots);
+            input = { ...node, left, right };
+        }
+        blocks++;
+        const result = normalizeBlock(input, width, allowance - (checked - start), cache);
+        checked += result.checked;
+        limited ||= result.limited;
+        const best = project(result.ast);
+        cache.set(key, best);
+        return best;
+    }
+    const ast = visit(root, caseBudget, maxBlocks);
+    return { ast, checked, limited, blocks, projections };
+}
+function normalizeBlock(root, width, caseBudget, cache) {
     const full = (1n << BigInt(width)) - 1n;
     const atoms = new Map();
-    const cache = new Map();
     let fuel = 100_000, checked = 0, limited = false;
     const atom = (a) => {
         const key = show(a);
@@ -56,10 +125,19 @@ export function normalizeWord(root, width, caseBudget) {
             return add(constant(1n), bits(a.child), -1n);
         if (a.type !== "binary" || !logic(a.op) || rotation(a))
             return atom(a);
+        // Eight distinct XOR operands expand to 255 intersections. Preserve
+        // long chains as a word so the enclosing XOR can still cancel them.
+        if (a.op === "^" && xorTerms(a) > 7)
+            return atom(a);
         const x = bits(a.left), y = bits(a.right), both = product(x, y, true);
         if (a.op === "&")
             return both;
         return add(add(x, y), both, a.op === "|" ? -1n : -2n);
+    }
+    function xorTerms(a) {
+        if (a.type !== "binary" || a.op !== "^" || rotation(a))
+            return 1;
+        return xorTerms(a.left) + xorTerms(a.right);
     }
     function arithmetic(a) {
         if (a.type === "literal")
@@ -149,18 +227,20 @@ export function normalizeWord(root, width, caseBudget) {
         }
         if (p.size > 16 || !p.size)
             return p.size ? original : literal(0n);
-        const terms = [];
+        let result;
         let remaining = cost(original);
         for (const [key, coefficient] of p) {
             const factors = key ? key.split(":").map(k => atoms.get(k)) : [];
-            if (!key || coefficient !== 1n)
+            const subtract = !!result && !!key && coefficient === full && full !== 1n;
+            if (!subtract && (!key || coefficient !== 1n))
                 factors.unshift(literal(coefficient));
             remaining -= factors.reduce((n, f) => n + cost(f) + 1, 0);
             if (remaining < 0)
                 return original;
-            terms.push(factors.reduce((x, y) => binary("*", x, y)));
+            const term = factors.reduce((x, y) => binary("*", x, y));
+            result = result ? binary(subtract ? "-" : "+", result, term) : term;
         }
-        return terms.reduce((x, y) => binary("+", x, y));
+        return result;
     }
     // A logical right shift needs additional source bits. Track that
     // dependency down each path before enumerating a single input word.
@@ -233,34 +313,72 @@ export function normalizeWord(root, width, caseBudget) {
             return binary(v.op, original, literal(((bits << outer.left) | (bits >> outer.right)) & full));
         }
     }
-    // Rotations distribute over XOR. Count each (word, rotation) modulo two,
-    // without expanding the shifts into a Boolean polynomial.
+    // Carry masks in output coordinates. Logical shifts are rotations with
+    // the wrapped bits cleared. Equal rotated words cancel only where their
+    // masks overlap, including when a later shift reverses an earlier one.
     function xorRotations(a) {
         const terms = new Map();
         const size = BigInt(width);
         let offset = 0n;
-        function collect(n, shift) {
+        const rotate = (value, shift) => ((value << shift) | (value >> (size - shift))) & full;
+        function collect(n, shift, mask) {
+            if (!mask)
+                return;
             const r = rotation(n);
             if (r)
-                return collect(r.value, (shift + r.left) % size);
+                return collect(r.value, (shift + r.left) % size, mask);
             if (n.type === "binary" && n.op === "^") {
-                collect(n.left, shift);
-                return collect(n.right, shift);
+                collect(n.left, shift, mask);
+                return collect(n.right, shift, mask);
+            }
+            const m = masked(n);
+            if (m)
+                return collect(m.value, shift, mask & rotate(m.mask, shift));
+            if (n.type === "binary" && ["<<", ">>", ">>>"].includes(n.op)) {
+                const k = numberOf(n.right);
+                if (k >= size)
+                    return;
+                const left = n.op === "<<";
+                const valid = left ? (full << k) & full : full >> k;
+                return collect(n.left, (shift + (left ? k : size - k)) % size, mask & rotate(valid, shift));
             }
             if (n.type === "literal") {
-                const value = parseInteger(n.text);
-                offset ^= ((value << shift) | (value >> (size - shift))) & full;
+                offset ^= rotate(parseInteger(n.text), shift) & mask;
                 return;
             }
             const key = shift + ":" + show(n);
-            if (!terms.delete(key))
-                terms.set(key, !shift ? n :
-                    binary("|", binary("<<", n, literal(shift)), binary(">>", n, literal(size - shift))));
+            const prior = terms.get(key);
+            if (prior)
+                prior.mask ^= mask;
+            else
+                terms.set(key, { word: n, shift, mask });
         }
-        collect(a, 0n);
-        const words = [...terms.values()];
+        collect(a, 0n, full);
+        const words = [];
+        for (const { word, shift, mask } of terms.values()) {
+            if (!mask)
+                continue;
+            const low = (1n << shift) - 1n, high = full ^ low;
+            let value = word, valid = full;
+            if (shift) {
+                const left = binary("<<", word, literal(shift)), right = binary(">>", word, literal(size - shift));
+                if (!(mask & low)) {
+                    value = left;
+                    valid = high;
+                }
+                else if (!(mask & high)) {
+                    value = right;
+                    valid = low;
+                }
+                else
+                    value = binary("|", left, right);
+            }
+            words.push(mask === valid ? value : binary("&", value, literal(mask)));
+        }
         if (offset || !words.length)
             words.push(literal(offset));
+        if (words.length > 32)
+            return a;
         const result = words.reduce((x, y) => binary("^", x, y));
         return cost(result) < cost(a) ? result : a;
     }

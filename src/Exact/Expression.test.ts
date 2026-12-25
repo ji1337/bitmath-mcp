@@ -84,6 +84,31 @@ describe("word expression proofs", () => {
         expect(check("(x & ((x >> 4) >>> 7)) & 1")).toMatchObject({ status: "unknown" });
     });
 
+    it("cancels masked XOR shifts while retaining bits lost on a change of direction", () => {
+        const options = { signed: false, width: 32, overflow: "wrap" } as const;
+        const word = "(x ^ ((x << 5) & 0xfff))";
+        const chain = `${word} ^ ((${word} << 5) & 0xfff) ^ ((x << 10) & 0xfff)`;
+        expect(expressionSimplify(chain, options, 256, "native"))
+            .toMatchObject({ expression: "x", verificationMethod: "word_algebra" });
+        const reverse = "((x << 5) >> 3) ^ (x << 2)";
+        expect(expressionEquivalence(reverse, "(x << 2) & 0xe0000000", options, 128, "native"))
+            .toMatchObject({ verified: true });
+        expect(expressionEquivalence(reverse, "0", options, 128, "native"))
+            .toMatchObject({ status: "counterexample" });
+    });
+
+    it("proves constant and variable subtrees before combining a larger product", () => {
+        const options = { signed: false, width: 32, overflow: "wrap" } as const;
+        const constant = "((x >> 8) + ((~x) >> 8))";
+        expect(expressionSimplify(constant, options, 64, "native"))
+            .toMatchObject({ verified: true, projections: 1, expression: "16777215" });
+        const variable = `(${constant} ^ 0xffffff ^ y)`;
+        expect(expressionSimplify(`${variable} * z`, options, 64, "native"))
+            .toMatchObject({ verified: true, projections: 1, eliminatedVariables: ["x"], expression: "(y * z)" });
+        expect(expressionEquivalence(`${variable} ^ (x >> 31)`, "y", options, 64, "native"))
+            .toMatchObject({ status: "counterexample" });
+    });
+
     it("lifts masked coefficients only at invisible bits and accounts for the XOR offset", () => {
         const options = { signed: false, width: 8, overflow: "wrap" } as const;
         const run = (s: string) => expressionSimplify(s, options, 512, "native");

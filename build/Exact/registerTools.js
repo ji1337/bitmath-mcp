@@ -8,7 +8,7 @@ import { simdLanes } from "./Simd.js";
 import { expressionEquivalence, expressionSimplify } from "./Symbolic.js";
 import { byteChecksum, byteTransform, CHECKSUM_LIMIT, TRANSFORM_LIMIT } from "./ByteOperations.js";
 import { constantDivision } from "./ConstantDivision.js";
-import { isStepName, MAX_STEPS } from "./Expression.js";
+import { isStepName, MAX_STEPS, SYMBOLIC_LIMITS } from "./Expression.js";
 import { evaluateRequest, MAX_BATCH } from "./ExpressionRequest.js";
 import { decimalCalculate, rationalCalculate, rationalToDecimal } from "./Scalars.js";
 import { boundedFactor, combinatorial, eulerPhi, extendedGcdCalculate, modularCalculate, primalityTest } from "./NumberTheory.js";
@@ -37,11 +37,11 @@ function registerSymbolicTools(add) {
         maxCases: z.int().min(1).max(65536).optional().describe("Built-in assignment budget, default 16384. A separate node budget may lower it"),
         solver: z.enum(["native", "bdd", "z3"]).optional().describe("native: built-in proofs with decision diagram fallback. bdd: independent bit-level check only. z3: external BITMATH_Z3_PATH. On simplify, require a final check.")
     };
-    const formula = () => z.string().min(1).max(4096).describe("Integer literals, names, parentheses, + - * & | ^ ~ and << >> >>> with literal counts");
+    const formula = () => z.string().min(1).max(SYMBOLIC_LIMITS.characters).describe("Integer literals, names, parentheses, + - * & | ^ ~ and << >> >>> with literal counts");
     add("expression_equivalence", "Prove fixed-width equality, return a concrete counterexample or report unknown. Never treats an incomplete search as proof.", {
         ...options, left: formula(), right: formula()
     }, ({ left, right, maxCases = 16384, solver, ...word }) => expressionEquivalence(left, right, word, maxCases, solver));
-    add("expression_simplify", "Simplify word expressions with masked sums, repeated subexpressions and unsigned polynomial reductions. Unchanged does not imply minimality.", {
+    add("expression_simplify", "Simplify fixed-width expressions, including masked XOR shifts and large unsigned products. Use solver native for automatic subexpression proofs and a final check. Unchanged does not imply minimality.", {
         ...options, expression: formula(),
         syntax: z.literal("c_uint32").optional().describe("For one uint32_t function with uint32_t parameters and one return. Pass source text, not a path. Omit for formulas.")
     }, ({ expression, maxCases = 16384, solver, syntax, ...word }) => expressionSimplify(expression, word, maxCases, solver, syntax));

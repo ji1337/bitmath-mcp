@@ -297,6 +297,27 @@ describe("MCP exact tools", () => {
         expect(await errorOf(client, name, { ...options, width: 64, expression: fn("a") })).toMatchObject({ code: "INVALID_ARGUMENTS" });
     });
 
+    it("splits large symbolic inputs without changing ordinary evaluation limits", async () => {
+        const client = await connectedClient("default,symbolic");
+        const word = { width: 32, signed: false, overflow: "wrap", solver: "native" };
+        let zeros = "(((a & 0x00ff00ff) + (a & 0xff00ff00)) - a)";
+        for (let i = 0; i < 7; i++) zeros = `(${zeros} + ${zeros})`;
+        const formula = `(a * b) + ${zeros}`;
+        const source = `uint32_t f(uint32_t a, uint32_t b) { return ${formula}; }`;
+        const name = "expression_simplify";
+        const result = await client.callTool({ name, arguments: { ...word, syntax: "c_uint32", expression: source } });
+        expect(result.structuredContent).toMatchObject({ verified: true, after: { nodes: 3 }, blocks: expect.any(Number) });
+        const eq = await client.callTool({ name: "expression_equivalence", arguments: { ...word, left: formula, right: "a*b" } });
+        expect(eq.structuredContent).toMatchObject({ verified: true, equivalent: true });
+        expect(await errorOf(client, "evaluate", { expression: formula })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        expect(await errorOf(client, name, { ...word, expression: "x+".repeat(4096) + "x" }))
+            .toMatchObject({ code: "EXPRESSION_TOO_COMPLEX" });
+        expect(await errorOf(client, name, { ...word, expression: "x+".repeat(3000) + "x" }))
+            .toMatchObject({ code: "EXPRESSION_TOO_COMPLEX" });
+        expect(await errorOf(client, name, { ...word, expression: "x".repeat(16385) }))
+            .toMatchObject({ code: "INVALID_ARGUMENTS" });
+    });
+
     it("runs the native proof path through MCP without any external solver", async () => {
         const client = await connectedClient("symbolic");
         const word = { width: 32, signed: false, overflow: "wrap", solver: "native" };

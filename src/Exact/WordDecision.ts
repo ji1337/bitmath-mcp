@@ -11,14 +11,14 @@ class Diagram {
     readonly nodes: Decision[] = [];
     private readonly unique = new Map<string, number>();
     private readonly memo = new Map<string, number>();
-    private remaining = 500_000;
+    constructor(private remaining = 500_000, private readonly maxNodes = 60_000) {}
 
     branch(rank: number, low: number, high: number) {
         if (low === high) return low;
         const key = `${rank}:${low}:${high}`;
         const known = this.unique.get(key);
         if (known !== undefined) return known;
-        if (this.nodes.length >= 60_000) throw limit;
+        if (this.nodes.length >= this.maxNodes) throw limit;
         // IDs 0 and 1 are the terminal values.
         const id = this.nodes.push({ rank, low, high }) + 1;
         this.unique.set(key, id);
@@ -47,8 +47,8 @@ class Diagram {
 // Lower the parsed operators independently of the algebraic simplifier.
 // Each word is stored least-significant bit first. Variable order interleaves
 // operands at each position, starting with the most significant position.
-export function proveWithDiagram(left: Ast, right: Ast, names: string[], { width, signed }: {width: number; signed: boolean}) {
-    const diagram = new Diagram(), memo = new Map<string, number[]>();
+function emitter(diagram: Diagram, names: string[], width: number, signed: boolean) {
+    const memo = new Map<string, number[]>();
     const bits = (f: (i: number) => number) => Array.from({ length: width }, (_, i) => f(i));
     const gate = (op: Gate, a: number, b: number) => diagram.gate(op, a, b);
     function add(x: number[], y: number[], carry = 0) {
@@ -106,6 +106,31 @@ export function proveWithDiagram(left: Ast, right: Ast, names: string[], { width
         }
         throw limit;
     }
+    return emit;
+}
+
+// Compare all output wires to terminals and input wires in one small graph.
+// Failure to build it simply leaves this subtree intact.
+export function simpleWord(node: Ast, width: number, names: string[]): Ast | undefined {
+    const emit = emitter(new Diagram(40_000, 4096), names, width, false);
+    try {
+        const output = emit(node);
+        if (output.every(id => id < 2)) {
+            const value = output.reduceRight((n, bit) => (n << 1n) | BigInt(bit), 0n);
+            return { type: "literal", text: String(value) };
+        }
+        for (const text of names) {
+            const word: Ast = { type: "variable", text };
+            const input = emit(word);
+            if (output.every((id, i) => id === input[i])) return word;
+        }
+    } catch (error) {
+        if (error !== limit) throw error;
+    }
+}
+
+export function proveWithDiagram(left: Ast, right: Ast, names: string[], { width, signed }: {width: number; signed: boolean}) {
+    const diagram = new Diagram(), emit = emitter(diagram, names, width, signed);
     const unknown = (reason: string) => ({ equivalent: null, status: "unknown", verified: false, reason,
         decisionNodes: diagram.nodes.length } as const);
     try {
