@@ -6,6 +6,56 @@ import { expressionEquivalence, expressionSimplify } from "./Symbolic.js";
 import { normalizeWord } from "./WordAlgebra.js";
 
 describe("word expression proofs", () => {
+    it("uses the promoted left type for Hex-Rays shifts, including after assignment and casts", () => {
+        let seed = 0x80000000n;
+        for (const width of [32, 64] as const) {
+            const type = width === 32 ? "int" : "__int64";
+            const sign = 1n << BigInt(width - 1);
+            const values = [0n, 1n, sign - 1n, sign, sign + 1n, -1n, ...Array.from({ length: 12 }, () =>
+                seed = BigInt.asUintN(64, seed * 6364136223846793005n + 1n))];
+            for (const k of [0, 1, width - 1]) {
+                const run = (body: string) => {
+                    const input = hexRaysReturn(type + " f(" + type + " x) { " + body + " }", width);
+                    const tree = parseWordExpression(input.expression);
+                    return (x: bigint) => evaluateWord(tree, width, false, { x: String(x) }).value;
+                };
+                const arithmetic = run("return x >> " + k + "u;");
+                const logical = run("return (unsigned " + type + ")x >> " + k + ";");
+                const assigned = run("unsigned " + type + " u; u=x; u >>= " + k + "; return u;");
+                const recast = run("unsigned " + type + " u; u=x; return (" + type + ")u >> " + k + ";");
+                const compound = run("x += 1; x ^= 0x80; x >>= " + k + "; return x;");
+                for (const v of values) {
+                    const raw = BigInt.asUintN(width, v);
+                    const ashr = (n: bigint) => BigInt.asUintN(width, BigInt.asIntN(width, n) >> BigInt(k));
+                    expect(arithmetic(raw)).toBe(ashr(raw));
+                    expect(logical(raw)).toBe(raw >> BigInt(k));
+                    expect(assigned(raw)).toBe(raw >> BigInt(k));
+                    expect(recast(raw)).toBe(ashr(raw));
+                    expect(compound(raw)).toBe(ashr((raw + 1n) ^ 0x80n));
+                }
+            }
+        }
+    });
+
+    it("honors integer promotion, assignment order and partial storage before a shift", () => {
+        const run = (body: string, x: bigint, width: 32 | 64 = 32) => {
+            const t = width === 32 ? "int" : "__int64";
+            const input = hexRaysReturn(t + " f(" + t + " x) { " + body + " }", width);
+            return evaluateWord(parseWordExpression(input.expression), width, false, { x: String(x) }).value;
+        };
+        expect(run("return x >> 1;", 0x80000000n)).toBe(0xc0000000n);
+        expect(run("return (x + 0u) >> 1;", 0x80000000n)).toBe(0x40000000n);
+        expect(run("return (x ^ 0x80000000) >> 1;", 0n)).toBe(0x40000000n);
+        expect(run("return (x ^ 1) >> 31;", 0x80000000n)).toBe(0xffffffffn);
+        expect(run("return (int32_t)x >> 1;", 0x80000000n, 64)).toBe(0xffffffffc0000000n);
+        expect(run("return (unsigned int)x >> 1;", 0xffffffff80000000n, 64)).toBe(0x40000000n);
+        expect(run("return (x + 0u) >> 1;", 0x8000000000000000n, 64)).toBe(0xc000000000000000n);
+        expect(run("return (~(unsigned int)x) >> 1;", 0n, 64)).toBe(0x7fffffffn);
+        expect(run("x *= x + 1; x -= 2; x <<= 1; x |= 1; x &= 15; return x;", 3n)).toBe(5n);
+        expect(run("LOBYTE(x) += 1; HIBYTE(x) ^= 0x80; return x;", 0x123456ffn)).toBe(0x92345600n);
+        expect(run("_BYTE b; b=x; b += 1; b >>= 1; return b;", 255n)).toBe(0n);
+    });
+
     it("uses storage width for Hex-Rays fields, fixed rotations and concatenation", () => {
         const word = (body: string, width: 32 | 64) => {
             const type = width === 64 ? "__int64" : "int";

@@ -318,9 +318,25 @@ describe("MCP exact tools", () => {
             .toMatchObject({ verified: true, expression: "0" });
         for (const body of ["int v2; return v2;", "dword_401000 = 1; return dword_401000;", "x++; return x;",
             "int v2; if (x) v2=y; return v2;", "return foo(x);", "return x >> 32;", "return x % 0;",
-            "return x % 3u;", "return x & 1 == 0;", "return (int32_t)x;", "return (unsigned __int64)x;"]) {
+            "return x % 3u;", "return x & 1 == 0;", "return (int16_t)x;", "return (unsigned __int64)x;",
+            "int v; v += 1; return v;", "_BYTE b; b ^= 1; return b;", "dword_401000 ^= 1; return x;",
+            "x >>= 32; return x;", "x >>= y; return x;"]) {
             expect(await run(body), body).toMatchObject({ verified: false, status: "unsupported" });
         }
+    });
+
+    it("does not prove a signed sign mask is zero and keeps shift assumptions in compact mode", async () => {
+        const client = await connectedClient("symbolic");
+        const run = async (expression: string) => (await client.callTool({ name: "expression_simplify", arguments: {
+            width: 32, signed: false, overflow: "wrap", syntax: "hexrays", output: "compact", expression
+        } })).structuredContent;
+        const signed = await run("int f(int x) { return (x >> 31) & 2; }");
+        expect(signed).toMatchObject({ ok: true, scope: "return_value", assumptions: expect.arrayContaining([expect.stringContaining("arithmetic 32")]) });
+        expect(signed).not.toMatchObject({ verified: true, expression: "0" });
+        expect(await run("int f(unsigned int x) { return (x >> 31) & 2; }"))
+            .toMatchObject({ verified: true, expression: "0", assumptions: expect.arrayContaining([expect.stringContaining("logical 32")]) });
+        expect(await run("int f(int x) { x += 1; x ^= 0x80; x ^= 0x80; return x - 1; }"))
+            .toMatchObject({ verified: true, expression: "x" });
     });
 
     it("checks register annotations, returned bits and partial-word order in Hex-Rays input", async () => {

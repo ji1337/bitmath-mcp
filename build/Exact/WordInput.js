@@ -94,10 +94,23 @@ function extend(n, sign) {
     const bit = literal(sign);
     return binary("-", binary("^", n, bit), bit);
 }
-function widen(v) {
+export function widen(v) {
     if (v.width === 64 || v.extended)
         return v.node;
     return v.signed ? extend(raw(v), 0x80000000n) : raw(v);
+}
+// The symbolic word is unsigned. Restore the sign above the shifted sign bit.
+export function wordRightShift(value, count, wordWidth) {
+    if (value.width > wordWidth || count < 0n || count >= BigInt(value.width))
+        return fail("Right shift needs a known left operand width and an in-range count");
+    if (count === 0n)
+        return value;
+    const shifted = binary(">>", value.width === wordWidth ? value.node : raw(value), literal(count));
+    if (!value.signed)
+        return { node: shifted, width: value.width, signed: false, extended: true };
+    const sign = 1n << (BigInt(value.width - 1) - count);
+    const node = sign === 1n ? binary("-", literal(0n), shifted) : extend(shifted, sign);
+    return { node, width: value.width, signed: true, extended: true };
 }
 export function cLiteral(text) {
     const match = text.match(/^(0|[1-9]\d*|0[xX][a-fA-F\d]+)([uU]?(?:ll|LL)?|(?:ll|LL)[uU])$/);
@@ -154,12 +167,7 @@ function lower64(root, parameters) {
                     return fail("Signed left shifts are unsupported");
                 return { node: binary("<<", x.node, y.node), width: x.width, signed: false };
             }
-            const shifted = binary(">>", raw(x), y.node);
-            if (!x.signed)
-                return { node: shifted, width: x.width, signed: false, extended: true };
-            const sign = 1n << (BigInt(x.width - 1) - parseInteger(y.node.text));
-            const node = sign === 1n ? binary("-", literal(0n), shifted) : extend(shifted, sign);
-            return { node, width: x.width, signed: true, extended: true };
+            return wordRightShift(x, parseInteger(y.node.text), 64);
         }
         if (!["+", "-", "*", "&", "|", "^"].includes(n.op))
             return fail("Unsupported C operator");

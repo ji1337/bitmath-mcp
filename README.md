@@ -588,7 +588,9 @@ For `verificationMethod: "c_statements"`, verification composes local identities
 
 **Proof scope** · Both symbolic tools accept `output: "compact"`. It drops tree details and unchanged formula echoes but keeps warnings, proof limits and counterexamples. Use standard output to inspect a rejected formula. Check `status` and `scope` before relying on a result. A proof covers the final word (`word_value`) or the return bits (`return_value`). A caller's `source` label is never verified.
 
-**Hex-Rays pseudocode** · In `expression_simplify`, use `syntax: "hexrays"` only after confirming the return width, unsigned wrapping operations and logical right shifts in the disassembly. The width comes from the caller, even when the decompiler prints `__int64` for an EAX result.
+**Hex-Rays pseudocode** · In `expression_simplify`, use `syntax: "hexrays"` and `signed: false` for the raw return bits. Confirm the return width and wrapping arithmetic in the disassembly, even when the decompiler prints `__int64` for an EAX result.
+
+**Source checkout** · Check each `>>` against the instructions. The promoted left operand selects arithmetic shift for signed types and logical shift for unsigned types. For `int x` with bits `0x80000000`, `x >> 1` yields `0xc0000000` and `(unsigned int)x >> 1` yields `0x40000000`. Version 0.11.0 assumed logical shifts throughout. The Hex-Rays reader now accepts `+= -= *= &= |= ^= <<= >>=` on initialized scalars and supported fields. Plain `evaluate` formulas remain assignment-free.
 
 ```json
 {

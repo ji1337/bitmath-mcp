@@ -74,7 +74,7 @@ export function unsignedReturn(source: string, width: 32 | 64 = 32) {
 
 // Narrow words carry their low 32 bits. Truncation can be delayed across
 // +, -, *, bitwise operators and left shifts, but not a widening or >>.
-type Word = { node: Ast; width: 32 | 64; signed: boolean; extended?: boolean };
+export type Word = { node: Ast; width: 32 | 64; signed: boolean; extended?: boolean };
 const literal = (n: bigint): Ast => ({ type: "literal", text: n < 256n ? String(n) : "0x" + n.toString(16) });
 const binary = (op: string, left: Ast, right: Ast): Ast => ({ type: "binary", op, left, right });
 const raw = (v: Word) => v.width === 64 ? v.node : binary("&", v.node, literal(0xffffffffn));
@@ -82,9 +82,21 @@ function extend(n: Ast, sign: bigint) {
     const bit = literal(sign);
     return binary("-", binary("^", n, bit), bit);
 }
-function widen(v: Word): Ast {
+export function widen(v: Word): Ast {
     if (v.width === 64 || v.extended) return v.node;
     return v.signed ? extend(raw(v), 0x80000000n) : raw(v);
+}
+
+// The symbolic word is unsigned. Restore the sign above the shifted sign bit.
+export function wordRightShift(value: Word, count: bigint, wordWidth: 32 | 64): Word {
+    if (value.width > wordWidth || count < 0n || count >= BigInt(value.width))
+        return fail("Right shift needs a known left operand width and an in-range count");
+    if (count === 0n) return value;
+    const shifted = binary(">>", value.width === wordWidth ? value.node : raw(value), literal(count));
+    if (!value.signed) return { node: shifted, width: value.width, signed: false, extended: true };
+    const sign = 1n << (BigInt(value.width - 1) - count);
+    const node = sign === 1n ? binary("-", literal(0n), shifted) : extend(shifted, sign);
+    return { node, width: value.width, signed: true, extended: true };
 }
 
 export function cLiteral(text: string): Word {
@@ -135,11 +147,7 @@ function lower64(root: Ast, parameters: Set<string>) {
                 if (x.signed) return fail("Signed left shifts are unsupported");
                 return { node: binary("<<", x.node, y.node), width: x.width, signed: false };
             }
-            const shifted = binary(">>", raw(x), y.node);
-            if (!x.signed) return { node: shifted, width: x.width, signed: false, extended: true };
-            const sign = 1n << (BigInt(x.width - 1) - parseInteger(y.node.text));
-            const node = sign === 1n ? binary("-", literal(0n), shifted) : extend(shifted, sign);
-            return { node, width: x.width, signed: true, extended: true };
+            return wordRightShift(x, parseInteger(y.node.text), 64);
         }
         if (!["+", "-", "*", "&", "|", "^"].includes(n.op)) return fail("Unsupported C operator");
         const width = x.width === 64 || y.width === 64 ? 64 : 32;

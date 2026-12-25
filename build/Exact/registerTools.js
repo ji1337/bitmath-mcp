@@ -44,7 +44,7 @@ function registerSymbolicTools(add) {
     }, ({ left, right, maxCases = 16384, solver, output, ...word }) => symbolicOutput(expressionEquivalence(left, right, word, maxCases, solver), output));
     add("expression_simplify", "Simplify one formula or the return value of straight-line unsigned C or Hex-Rays pseudocode. Check verified, assumptions and excludedWrites. Prefer cExpression for C. Unchanged does not imply minimality.", {
         ...options, expression: formula(),
-        syntax: z.enum(["c_uint32", "c_uint64", "hexrays"]).optional().describe("C source by return width, or hexrays for the return word only with confirmed 32/64-bit unsigned operations and logical shifts. Check excludedWrites. Omit for formulas."),
+        syntax: z.enum(["c_uint32", "c_uint64", "hexrays"]).optional().describe("C by return width, or hexrays for 32/64-bit return bits (signed:false). In hexrays, >> follows the promoted left type. Confirm signed shifts and excludedWrites. Omit for formulas."),
         endianness: z.enum(["little", "big"]).optional().describe("Hex-Rays only. Required for memory-indexed helpers such as BYTE1 and WORD2. LO/HI select by significance.")
     }, ({ expression, maxCases = 16384, solver, syntax, endianness, output, ...word }) => symbolicOutput(expressionSimplify(expression, word, maxCases, solver, syntax, endianness), output));
 }
