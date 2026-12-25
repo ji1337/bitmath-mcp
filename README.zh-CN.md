@@ -51,7 +51,7 @@
 npx -y bitmath-mcp
 ```
 
-服务启动后会等待标准输入中的 MCP 消息。日常使用时，由客户端按下面的配置自动启动即可。示例固定使用 `0.11.1`，升级时请更新版本号。
+服务启动后会等待标准输入中的 MCP 消息。日常使用时，由客户端按下面的配置自动启动即可。示例固定使用 `0.11.2`，升级时请更新版本号。
 
 ### Codex
 
@@ -60,7 +60,7 @@ npx -y bitmath-mcp
 ```toml
 [mcp_servers.bitmath-mcp]
 command = "npx"
-args = ["-y", "bitmath-mcp@0.11.1"]
+args = ["-y", "bitmath-mcp@0.11.2"]
 startup_timeout_sec = 60
 # env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
@@ -75,7 +75,7 @@ startup_timeout_sec = 60
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "bitmath-mcp@0.11.1"]
+      "args": ["-y", "bitmath-mcp@0.11.2"]
     }
   }
 }
@@ -385,7 +385,7 @@ bitmath-mcp v0.10.0 实际返回的部分字段
 
 ### 定宽表达式等价性与化简（按需启用）
 
-为服务设置环境变量 `MATH_MCP_TOOLSETS=default,symbolic` 并重新连接。使用 npm 时可直接运行 `npx -y bitmath-mcp@0.11.1`。工具比较的是指定位宽下回绕运算的最终数值，不比较中间溢出、CPU 标志位或 C 语言未定义行为。
+为服务设置环境变量 `MATH_MCP_TOOLSETS=default,symbolic` 并重新连接。使用 npm 时可直接运行 `npx -y bitmath-mcp@0.11.2`。工具比较的是指定位宽下回绕运算的最终数值，不比较中间溢出、CPU 标志位或 C 语言未定义行为。
 
 `expression_equivalence` 对两个表达式进行检查，所有变量都取声明类型的完整范围。
 
