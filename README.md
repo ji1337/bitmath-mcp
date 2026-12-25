@@ -52,7 +52,7 @@ Install [Node.js LTS](https://nodejs.org/) with npm. Run the latest version from
 npx -y bitmath-mcp
 ```
 
-The server waits for MCP messages on **stdio**. For normal use, let your client start it with one of the configurations below. The first launch downloads the package and dependencies. The examples pin `0.10.0` so you can choose when to upgrade.
+The server waits for MCP messages on **stdio**. For normal use, let your client start it with one of the configurations below. The first launch downloads the package and dependencies. The examples pin `0.11.0` so you can choose when to upgrade.
 
 ### Codex
 
@@ -61,7 +61,7 @@ Add this table to [`~/.codex/config.toml`](https://developers.openai.com/codex/m
 ```toml
 [mcp_servers.bitmath-mcp]
 command = "npx"
-args = ["-y", "bitmath-mcp@0.10.0"]
+args = ["-y", "bitmath-mcp@0.11.0"]
 startup_timeout_sec = 60
 # env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
@@ -76,7 +76,7 @@ Leave `env` commented for the default tools. Uncomment it to limit discovery to 
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "bitmath-mcp@0.10.0"]
+      "args": ["-y", "bitmath-mcp@0.11.0"]
     }
   }
 }
@@ -92,7 +92,7 @@ Leave `env` commented for the default tools. Uncomment it to limit discovery to 
   "mcp": {
     "bitmath-mcp": {
       "type": "local",
-      "command": ["npx", "-y", "bitmath-mcp@0.10.0"]
+      "command": ["npx", "-y", "bitmath-mcp@0.11.0"]
     }
   }
 }
@@ -352,7 +352,7 @@ Use `evaluate` for a single `expression`, an ordered array of `steps`, or one fo
 | `decimal` | Base-10 output | Repeating outputs need `precision` in decimal places. Rounding defaults to `half_even`. |
 | `number` | Approximate functions and constants | IEEE 754 binary64. `precisionLoss` controls input conversion warnings with `warn`, `error` or `allow`. |
 
-### Mix integer widths in one call (local checkout)
+### Mix integer widths in one call
 
 Use typed `evaluate` steps for concrete values. Declare `width` and `signed` on each input and cast. Other operations inherit the left step's type. A second named operand must match it.
 
@@ -536,7 +536,7 @@ Enable the two symbolic tools with `MATH_MCP_TOOLSETS=default,symbolic`. Use `ex
 
 ### Check fixed-width identities (opt-in)
 
-Set `MATH_MCP_TOOLSETS=default,symbolic` on the server and reconnect. With npm, use `npx -y bitmath-mcp@0.10.0`. These tools compare final integer words under explicit wrapping arithmetic. They do not compare intermediate overflows, CPU flags or C undefined behavior.
+Set `MATH_MCP_TOOLSETS=default,symbolic` on the server and reconnect. With npm, use `npx -y bitmath-mcp@0.11.0`. These tools compare final integer words under explicit wrapping arithmetic. They do not compare intermediate overflows, CPU flags or C undefined behavior.
 
 Call `expression_equivalence` with two expressions. Every variable ranges over all values of the declared type.
 
@@ -586,9 +586,9 @@ For a single expression, `solver: "native"` checks the result against the transl
 
 For `verificationMethod: "c_statements"`, verification composes local identities and bounded checks as each statement is substituted. It does not run an independent whole-program solver. Check `rules` and `parameterWidths`. Use `cExpression` when copying the result into C. For example, a 64-bit product of two 32-bit parameters needs `(uint64_t)x * (uint64_t)y` to avoid truncation.
 
-**Proof scope (local checkout)** · Both symbolic tools accept `output: "compact"`. It drops tree details and unchanged formula echoes but keeps warnings, proof limits and counterexamples. Use standard output to inspect a rejected formula. Check `status` and `scope` before relying on a result. A proof covers the final word (`word_value`) or the return bits (`return_value`). A caller's `source` label is never verified.
+**Proof scope** · Both symbolic tools accept `output: "compact"`. It drops tree details and unchanged formula echoes but keeps warnings, proof limits and counterexamples. Use standard output to inspect a rejected formula. Check `status` and `scope` before relying on a result. A proof covers the final word (`word_value`) or the return bits (`return_value`). A caller's `source` label is never verified.
 
-**Hex-Rays pseudocode (local checkout)** · In `expression_simplify`, use `syntax: "hexrays"` only after confirming the return width, unsigned wrapping operations and logical right shifts in the disassembly. The width comes from the caller, even when the decompiler prints `__int64` for an EAX result.
+**Hex-Rays pseudocode** · In `expression_simplify`, use `syntax: "hexrays"` only after confirming the return width, unsigned wrapping operations and logical right shifts in the disassembly. The width comes from the caller, even when the decompiler prints `__int64` for an EAX result.
 
 ```json
 {

@@ -51,7 +51,7 @@
 npx -y bitmath-mcp
 ```
 
-服务启动后会等待标准输入中的 MCP 消息。日常使用时，由客户端按下面的配置自动启动即可。示例固定使用 `0.10.0`，升级时请更新版本号。
+服务启动后会等待标准输入中的 MCP 消息。日常使用时，由客户端按下面的配置自动启动即可。示例固定使用 `0.11.0`，升级时请更新版本号。
 
 ### Codex
 
@@ -60,7 +60,7 @@ npx -y bitmath-mcp
 ```toml
 [mcp_servers.bitmath-mcp]
 command = "npx"
-args = ["-y", "bitmath-mcp@0.10.0"]
+args = ["-y", "bitmath-mcp@0.11.0"]
 startup_timeout_sec = 60
 # env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
@@ -75,7 +75,7 @@ startup_timeout_sec = 60
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "bitmath-mcp@0.10.0"]
+      "args": ["-y", "bitmath-mcp@0.11.0"]
     }
   }
 }
@@ -385,7 +385,7 @@ bitmath-mcp v0.10.0 实际返回的部分字段
 
 ### 定宽表达式等价性与化简（按需启用）
 
-为服务设置环境变量 `MATH_MCP_TOOLSETS=default,symbolic` 并重新连接。使用 npm 时可直接运行 `npx -y bitmath-mcp@0.10.0`。工具比较的是指定位宽下回绕运算的最终数值，不比较中间溢出、CPU 标志位或 C 语言未定义行为。
+为服务设置环境变量 `MATH_MCP_TOOLSETS=default,symbolic` 并重新连接。使用 npm 时可直接运行 `npx -y bitmath-mcp@0.11.0`。工具比较的是指定位宽下回绕运算的最终数值，不比较中间溢出、CPU 标志位或 C 语言未定义行为。
 
 `expression_equivalence` 对两个表达式进行检查，所有变量都取声明类型的完整范围。
 
@@ -435,9 +435,9 @@ bitmath-mcp v0.10.0 实际返回的部分字段
 
 `verificationMethod: "c_statements"` 表示按赋值顺序替换，组合局部恒等式和有界验证结果，未额外运行独立的整函数求解器。可查看 `rules` 和 `parameterWidths`。复制回 C 时应使用 `cExpression`，例如两个 32 位参数做 64 位乘法时需写成 `(uint64_t)x * (uint64_t)y`，以免乘积提前截断。
 
-**验证范围（本地源码版）** · 两个符号工具都支持 `output: "compact"`。精简模式省去语法树细节和未改动的原公式，保留警告、验证限制和反例。查看被否决的公式请用标准模式。先看 `status` 和 `scope`，证明只覆盖最终定宽值（`word_value`）或返回位（`return_value`）。`source` 由调用方声明，工具不核实来源。
+**验证范围** · 两个符号工具都支持 `output: "compact"`。精简模式省去语法树细节和未改动的原公式，保留警告、验证限制和反例。查看被否决的公式请用标准模式。先看 `status` 和 `scope`，证明只覆盖最终定宽值（`word_value`）或返回位（`return_value`）。`source` 由调用方声明，工具不核实来源。
 
-**Hex-Rays 伪代码（本地源码版）** · 先从汇编确认返回位宽、无符号回绕和逻辑右移，再向 `expression_simplify` 传入 `syntax: "hexrays"`。即使反编译器把 EAX 返回值标成 `__int64`，工具也以调用方提供的位宽为准。
+**Hex-Rays 伪代码** · 先从汇编确认返回位宽、无符号回绕和逻辑右移，再向 `expression_simplify` 传入 `syntax: "hexrays"`。即使反编译器把 EAX 返回值标成 `__int64`，工具也以调用方提供的位宽为准。
 
 ```json
 {
@@ -462,7 +462,7 @@ bitmath-mcp v0.10.0 实际返回的部分字段
 
 ## 一次完成多步计算
 
-**混合位宽（本地源码版）** · 用 `evaluate` 计算具体数值。只在输入和转换步骤声明 `width`、`signed`。运算沿用左侧步骤的类型，右侧引用的步骤也必须同类型。
+**混合位宽** · 用 `evaluate` 计算具体数值。只在输入和转换步骤声明 `width`、`signed`。运算沿用左侧步骤的类型，右侧引用的步骤也必须同类型。
 
 ```json
 {
