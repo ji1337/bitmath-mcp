@@ -171,7 +171,7 @@ describe("MCP exact tools", () => {
         expect(all.find(tool => tool.name === "complex_calculate")?.inputSchema.properties)
             .toMatchObject({ left: pair, right: pair });
         const address = (await (await connectedClient("address")).listTools()).tools.map((tool) => tool.name);
-        expect(address).toEqual(["rva_va", "relative_target", "indexed_address", "file_rva", "align_address", "field_extent", "struct_layout", "pointer_convert"]);
+        expect(address).toEqual(["rva_va", "relative_target", "indexed_address", "file_rva", "align_address", "field_extent", "struct_layout", "abi_layout", "pointer_convert"]);
         expect(() => createServer({ toolsets: "integer,bogus" })).toThrow("Unknown toolset bogus");
     });
 
@@ -192,6 +192,71 @@ describe("MCP exact tools", () => {
         });
         expect(error.isError).toBe(true);
         expect(error.structuredContent).toMatchObject({ ok: false, error: { code: "OVERFLOW" } });
+    });
+
+    it("preserves integer lane order and reports overflow independently for each lane", async () => {
+        const client = await connectedClient("integer");
+        const name = "simd_lanes";
+        const base = { width: 64, laneWidth: 16, signed: true };
+        const add = { ...base, operation: "add", left: [32767, -32768, 10, -2], right: [1, -1, 2, -2] };
+        expect(await errorOf(client, name, add)).toMatchObject({ code: "OVERFLOW", index: 0 });
+        const saturated = await client.callTool({ name, arguments: { ...add, overflow: "saturate" } });
+        expect(saturated.structuredContent).toMatchObject({
+            bits: { hexadecimal: "0xfffc000c80007fff" }, overflowIndices: [0, 1], informationLoss: true,
+            lanes: [{ value: "32767", unbounded: "32768" }, { value: "-32768", unbounded: "-32769" }, { value: "12" }, { value: "-4" }]
+        });
+        const wrapped = await client.callTool({ name, arguments: { ...add, overflow: "wrap" } });
+        expect(wrapped.structuredContent).toMatchObject({ bits: { hexadecimal: "0xfffc000c7fff8000" } });
+        const split = await client.callTool({ name, arguments: { ...base, operation: "split", left: "0xfffc000c80007fff" } });
+        expect(split.structuredContent).toMatchObject({ lanes: [{ value: "32767" }, { value: "-32768" }, { value: "12" }, { value: "-4" }] });
+        expect(await errorOf(client, name, { ...base, operation: "pack", left: [1] })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        expect(await errorOf(client, name, { ...add, left: [0, 0, 32768, 0], overflow: "wrap" })).toMatchObject({ code: "OUT_OF_RANGE", index: 2 });
+    });
+
+    it("keeps all bits in wide vectors and never propagates a carry to the next lane", async () => {
+        const client = await connectedClient("integer");
+        const name = "simd_lanes";
+        const packed = await client.callTool({ name, arguments: {
+            operation: "pack", width: 512, laneWidth: 64, signed: false, left: [0, 0, 0, 0, 0, 0, 0, "0x8000000000000000"]
+        } });
+        expect(packed.structuredContent).toMatchObject({ bits: { hexadecimal: "0x8" + "0".repeat(127) } });
+        const result = await client.callTool({ name, arguments: {
+            operation: "add", width: 128, laneWidth: 64, signed: false, left: "0xffffffffffffffff", right: 1, overflow: "wrap"
+        } });
+        expect(result.structuredContent).toMatchObject({ overflowIndices: [0], lanes: [{ value: "0" }, { value: "0" }] });
+    });
+
+    it("matches Clang record layouts for both x64 targets with and without a packing cap", async () => {
+        const client = await connectedClient("address");
+        const name = "abi_layout";
+        const fields = [{ name: "tag", type: "char" }, { name: "code", type: "long" }, { name: "ptr", type: "pointer" },
+            { name: "text", type: "wchar_t", count: 3 }, { name: "value", type: "long double" }, { name: "end", type: "char" }];
+        for (const [abi, pack, size, alignment, offsets] of [
+            ["msvc_x64", undefined, 40, 8, [0, 4, 8, 16, 24, 32]],
+            ["sysv_amd64", undefined, 80, 16, [0, 8, 16, 24, 48, 64]],
+            ["msvc_x64", 2, 30, 2, [0, 2, 6, 14, 20, 28]],
+            ["sysv_amd64", 2, 48, 2, [0, 2, 10, 18, 30, 46]]
+        ] as const) {
+            const result = await client.callTool({ name, arguments: { abi, fields, pack, expectedSize: size } });
+            expect(result.structuredContent).toMatchObject({ size: String(size), alignment: String(alignment), valid: true,
+                fields: offsets.map(offset => ({ offset: String(offset) })) });
+        }
+        const mismatch = await client.callTool({ name, arguments: { abi: "msvc_x64", expectedSize: 16,
+            fields: [fields[0], { ...fields[1], expectedOffset: 8 }] } });
+        expect(mismatch.structuredContent).toMatchObject({ valid: false, size: "8", padding: [{ offset: "1", size: "3" }],
+            checks: [{ passed: false, actual: "8" }, { passed: false, actual: "4" }] });
+        expect(await errorOf(client, name, { abi: "msvc_x64", fields: [{ ...fields[1], count: 0 }] })).toMatchObject({ code: "INVALID_FIELD" });
+    });
+
+    it("validates SIMD, ULP and ABI checks together", async () => {
+        const client = await connectedClient();
+        const result = await client.callTool({ name: "validate_batch", arguments: { items: [
+            { tool: "simd_lanes", args: { operation: "subtract", width: 64, laneWidth: 8, signed: false,
+                left: 0, right: 1, overflow: "saturate" }, expected: { "lanes.0.value": "0", overflowed: true } },
+            { tool: "float_ulp", args: { format: "f32", bits: "0x3f800000", otherBits: "0x3f800001", maxUlps: 1 } },
+            { tool: "abi_layout", args: { abi: "sysv_amd64", fields: [{ name: "n", type: "long" }], expectedSize: 8 } }
+        ] } });
+        expect(result.structuredContent).toMatchObject({ valid: true, passed: 3, errors: 0 });
     });
 
     it("separates raw patterns, signed values and caller declarations in strict address calls", async () => {

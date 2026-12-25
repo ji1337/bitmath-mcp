@@ -170,6 +170,40 @@ npm ci
 
 依次得到正常数、负零和静默 NaN。最后一个值的原始位为 `0xffc0002a`，去掉静默位后的载荷是 `0x00002a`。单个浮点数可用 `float_decode` 查看 NaN 类型、载荷和载荷位宽。载荷的实际含义需要结合数据来源判断。
 
+### SIMD 整数通道、ULP 距离与 ABI 布局
+
+以下三个工具可在 v0.7.0 本地版本中使用，也支持放进 `validate_batch` 交叉核对。
+
+**`simd_lanes`** 将寄存器最低位所在的通道记为 0。`split` 接收无符号寄存器位模式，`pack` 接收按声明的符号解释的整数数组。双操作数计算允许两种表示混用。
+
+```json
+{
+  "operation": "add", "width": 64, "laneWidth": 16, "signed": true,
+  "left": [32767, -32768, 10, -2], "right": [1, -1, 2, -2], "overflow": "saturate"
+}
+```
+
+第 0、1 通道发生饱和，结果为 `0xfffc000c80007fff`。`overflowIndices` 列出溢出位置，受影响通道的 `unbounded` 保留处理前的结果。加、减、乘默认遇到溢出就报错，可显式选择 `wrap` 或 `saturate`。最小值和最大值按各通道的符号比较。输入始终要符合声明的位宽。
+
+**`float_ulp`** 根据原始位模式求相邻可表示值。传入 `otherBits` 可计算两者相隔的步数，`maxUlps` 指定允许的最大距离。
+
+```json
+{ "format": "f32", "bits": "0x3f800000", "otherBits": "0x3f800001", "maxUlps": 1 }
+```
+
+上例相差 1 步。正负零距离为 0，`sameBits` 为假。无穷大与同号最大有限值相隔 1 步，向外取相邻值仍为该无穷大。遇到 NaN 返回 `UNORDERED_NAN`。
+
+**`abi_layout`** 按声明顺序和指定 ABI 计算字段偏移、对齐、填充和总大小。可用 `pack` 限制成员对齐，用 `count` 声明定长数组。
+
+```json
+{
+  "abi": "msvc_x64", "expectedSize": 8,
+  "fields": [{ "name": "tag", "type": "char" }, { "name": "value", "type": "long", "expectedOffset": 4 }]
+}
+```
+
+这组观测符合 Windows x64 MSVC 布局。只把 ABI 改为 `sysv_amd64` 后，按 System V AMD64 LP64 规则算出的偏移为 8，总大小为 16，两项检查都会失败。观测值只参与核对。当前支持普通标量和定长数组，不涵盖位域、嵌套类、继承或显式超对齐。仅掌握部分字段时可用 `struct_layout`。
+
 ### 跨工具核对结果
 
 `validate_batch` 一次最多验证 32 项。下例用内存中的字节核对另一处读出的浮点位模式。

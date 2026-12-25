@@ -120,6 +120,46 @@ export function floatDecode(format, bitsText) {
     return { operation: "decode", ...describe(format, bits >> BigInt(total - 1) === 1n, field, bits & ((1n << BigInt(fractionBits)) - 1n)) };
 }
 export const MAX_FLOAT_ELEMENTS = 256;
+// IEEE sign-magnitude order becomes a contiguous integer rank when both zeros
+// share rank 0. Work on the source bits, including when the format is binary64.
+export function floatUlp(format, bitsText, otherBits, maxUlps) {
+    const { exponentBits, fractionBits } = LAYOUTS[format];
+    const width = 1 + exponentBits + fractionBits;
+    const sign = 1n << BigInt(width - 1);
+    const infinity = ((1n << BigInt(exponentBits)) - 1n) << BigInt(fractionBits);
+    function position(text) {
+        const bits = requireInRange(parseInteger(text), width, false);
+        const magnitude = bits & (sign - 1n);
+        if (magnitude > infinity)
+            throw new NumericError("UNORDERED_NAN", "NaN has no numeric neighbors or ULP distance");
+        return { bits, rank: bits & sign ? -magnitude : magnitude };
+    }
+    const current = position(bitsText);
+    function neighbor(rank) {
+        // Approaching zero from below produces -0. Infinities clamp outwards.
+        const negative = rank < 0n || (rank === 0n && current.rank < 0n);
+        const pattern = negative ? sign | -rank : rank;
+        const { bits, decimal } = floatDecode(format, String(pattern));
+        return { bits: bits.hexadecimal, decimal };
+    }
+    const result = {
+        kind: "float_ulp", format, exact: true, bits: formatBits(current.bits, width),
+        nextDown: neighbor(current.rank === -infinity ? -infinity : current.rank - 1n),
+        nextUp: neighbor(current.rank === infinity ? infinity : current.rank + 1n)
+    };
+    if (otherBits === undefined) {
+        if (maxUlps !== undefined)
+            throw new NumericError("MISSING_FACTS", "maxUlps requires otherBits");
+        return result;
+    }
+    const other = position(otherBits);
+    const distance = current.rank > other.rank ? current.rank - other.rank : other.rank - current.rank;
+    const limit = maxUlps === undefined ? undefined : parseInteger(maxUlps);
+    if (limit !== undefined && limit < 0n)
+        throw new NumericError("OUT_OF_RANGE", "maxUlps must be nonnegative");
+    return { ...result, otherBits: formatBits(other.bits, width), sameBits: current.bits === other.bits,
+        distance: distance.toString(), ...(limit === undefined ? {} : { maxUlps: limit.toString(), valid: distance <= limit }) };
+}
 export function floatScan(format, bytes, endianness, includeNormal = false) {
     const { exponentBits, fractionBits } = LAYOUTS[format];
     const width = 1 + exponentBits + fractionBits;

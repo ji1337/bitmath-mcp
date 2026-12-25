@@ -2,8 +2,9 @@ import { z } from "zod";
 import { bitvectorCalculate, bitvectorMask, fixedWidthCalculate, fixedWidthConvert, fixedWidthShift, integerCalculate } from "./Operations.js";
 import { alignAddress, fieldExtent, fileRva, indexedAddress, pointerConvert, relativeTarget, rvaVa } from "./ReverseEngineering.js";
 import { bytesToInt, bytesToIntArray, integerView, intToBytes, MAX_ARRAY_ELEMENTS } from "./IntegerBytes.js";
-import { floatDecode, floatEncode, floatScan, MAX_FLOAT_ELEMENTS } from "./FloatBits.js";
-import { structLayout } from "./StructLayout.js";
+import { floatDecode, floatEncode, floatScan, floatUlp, MAX_FLOAT_ELEMENTS } from "./FloatBits.js";
+import { abiLayout, scalarTypes, structLayout } from "./StructLayout.js";
+import { simdLanes } from "./Simd.js";
 import { byteChecksum, byteTransform, CHECKSUM_LIMIT, TRANSFORM_LIMIT } from "./ByteOperations.js";
 import { constantDivision } from "./ConstantDivision.js";
 import { isStepName, MAX_STEPS } from "./Expression.js";
@@ -114,6 +115,15 @@ function registerIntegerTools(add) {
         shift: z.int().min(0).max(63).describe("Final shift after taking the high word and any correction, excluding the averaging shift"),
         pattern: z.enum(["unsigned_mulhi", "unsigned_add", "signed_mulhi", "signed_add"]).describe("h = high word of x * magic. Shift h, or h + ((x - h) >> 1) for unsigned_add, or h + x for signed_add. Both signed forms use arithmetic shift then add 1 if x < 0.")
     }, ({ magicBits, width, shift, pattern }) => constantDivision(magicBits, width, shift, pattern));
+    const vector = () => z.union([integer("Unsigned register bits"), z.array(integer("Lane value with the declared signedness")).min(1).max(64)]);
+    add("simd_lanes", "Pack, split or calculate on independent integer lanes. Lane 0 is least significant. Raw registers are unsigned bits, arrays contain interpreted values.", {
+        operation: z.enum(["split", "pack", "add", "subtract", "multiply", "min", "max"]),
+        width: z.union([z.literal(64), z.literal(128), z.literal(256), z.literal(512)]).describe("Register width in bits"),
+        laneWidth: z.union([z.literal(8), z.literal(16), z.literal(32), z.literal(64)]).describe("Integer lane width in bits"),
+        signed: signedness(), left: vector().describe("Register bits for split, lane array for pack, either for binary operations"),
+        right: vector().optional().describe("Second vector, required only for binary operations"),
+        overflow: z.enum(["error", "wrap", "saturate"]).optional().describe("Per-lane policy for add, subtract and multiply only. Defaults to error")
+    }, simdLanes);
     const floatFormat = () => z.enum(["f16", "bf16", "f32", "f64"]).describe("IEEE 754 binary16, bfloat16, binary32, or binary64");
     add("float_encode", "Encode decimal text as IEEE 754 bits (round to nearest even; reports rounding)", {
         format: floatFormat(),
@@ -123,6 +133,11 @@ function registerIntegerTools(add) {
         format: floatFormat(),
         bits: integer("Raw bit pattern, e.g. '0x3dcccccd'; decode memory bytes with bytes_to_int first")
     }, ({ format, bits }) => floatDecode(format, bits));
+    add("float_ulp", "Find adjacent IEEE values and optional representable-step distance. Signed zeros share a position. Infinities are endpoints. NaNs are unordered.", {
+        format: floatFormat(), bits: integer("Raw unsigned bits in this format"),
+        otherBits: integer("Second raw word in the same format for ULP distance").optional(),
+        maxUlps: integer("Inclusive nonnegative distance limit for validation. Requires otherBits").optional()
+    }, ({ format, bits, otherBits, maxUlps }) => floatUlp(format, bits, otherBits, maxUlps));
     add("float_scan", `Classify up to ${MAX_FLOAT_ELEMENTS} consecutive IEEE 754 words. Report counts and zero-based positions of zeros, subnormals, infinities and NaNs.`, {
         format: floatFormat(), bytes: byteString(BYTES, MAX_FLOAT_ELEMENTS * 8),
         endianness: z.enum(["little", "big"]).describe("Byte order within each floating-point word"),
@@ -180,6 +195,17 @@ function registerAddressTools(add) {
         structureAlignment: integer("Explicit power of two for rounding minimum size and checking structureSize").optional(),
         allowOverlap: z.boolean().optional().describe("Allow union-like overlap while reporting it. Default false")
     }, ({ fields, structureSize, structureAlignment, allowOverlap }) => structLayout(fields, structureSize, structureAlignment, allowOverlap));
+    add("abi_layout", "Lay out ordinary scalar fields and fixed arrays in declaration order. Check observed offsets and size independently. Excludes bit-fields, explicit alignment and inheritance.", {
+        abi: z.enum(["msvc_x64", "sysv_amd64"]).describe("Windows x64 MSVC or System V AMD64 LP64"),
+        fields: z.array(z.object({
+            name: z.string().trim().min(1).max(64), type: z.enum(scalarTypes),
+            count: integer("Array length, default 1").optional(),
+            expectedOffset: integer("Observed byte offset to check, never used for placement").optional()
+        }).strict()).min(1).max(64),
+        pack: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8), z.literal(16)]).optional()
+            .describe("Explicit member alignment cap in bytes. Omit for natural alignment"),
+        expectedSize: integer("Observed sizeof in bytes to check").optional()
+    }, ({ abi, fields, pack, expectedSize }) => abiLayout(abi, fields, pack, expectedSize));
     add("pointer_convert", "Convert a pointer between 16/32/64-bit widths; narrowing needs truncate", {
         value: integer("Pointer value"),
         sourceWidth: addressWidth("Source width in bits"), targetWidth: addressWidth("Target width in bits"),

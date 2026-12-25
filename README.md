@@ -217,6 +217,40 @@ The inferred offset is 4. The last field ends at 9, and the aligned minimum size
 
 This gives a normal value, negative zero and a quiet NaN. The NaN retains its sign and raw bits `0xffc0002a`. Its payload `0x00002a` excludes the quiet bit. For a single word use `float_decode`, which also reports `payloadWidth` and `nanKind` for NaNs.
 
+### Compute integer lanes, ULP distance and ABI layout
+
+These three tools are available in the v0.7.0 checkout and can also run in `validate_batch`.
+
+**`simd_lanes`** treats lane 0 as the least significant part of a register. Use `split` with raw unsigned register bits or `pack` with an array of interpreted integers. Binary operations accept either representation on each side.
+
+```json
+{
+  "operation": "add", "width": 64, "laneWidth": 16, "signed": true,
+  "left": [32767, -32768, 10, -2], "right": [1, -1, 2, -2], "overflow": "saturate"
+}
+```
+
+Lanes 0 and 1 saturate, giving `0xfffc000c80007fff`. Inspect `overflowIndices` and the affected lanes' `unbounded` values. Add, subtract and multiply default to an overflow error. Choose `wrap` or `saturate` explicitly. Min and max use the declared signedness. Input values must always fit.
+
+**`float_ulp`** returns the adjacent representable values of a raw IEEE word. Supply `otherBits` for an exact step count and `maxUlps` for an inclusive check.
+
+```json
+{ "format": "f32", "bits": "0x3f800000", "otherBits": "0x3f800001", "maxUlps": 1 }
+```
+
+The distance is `"1"`. Signed zeros have distance zero but different bits. Infinities are one step beyond the finite endpoints and clamp outwards. A NaN raises `UNORDERED_NAN`.
+
+**`abi_layout`** computes field offsets, alignment, padding and size from a declaration. Use `msvc_x64` for Windows x64 or `sysv_amd64` for System V AMD64 LP64. An optional `pack` caps member alignment in bytes. Arrays use `count`.
+
+```json
+{
+  "abi": "msvc_x64", "expectedSize": 8,
+  "fields": [{ "name": "tag", "type": "char" }, { "name": "value", "type": "long", "expectedOffset": 4 }]
+}
+```
+
+This matches Windows x64. Changing only the ABI to `sysv_amd64` gives offset 8 and size 16, so both observations fail. Expected values never affect placement. The model covers ordinary scalar fields and fixed arrays, excluding bit-fields, nested classes, inheritance and explicit over-alignment. Use `struct_layout` for partial observations.
+
 ### Cross-check tool results
 
 `validate_batch` runs up to 32 checks using enabled tools. Here an independent float reading must agree with a memory dump.
@@ -352,8 +386,8 @@ The default catalog includes the first five groups. Set `MATH_MCP_TOOLSETS` to a
 
 | Group | Tools |
 | --- | --- |
-| `integer` | `integer_view`, `int_convert`, `bytes_to_int`, `bytes_to_int_array`, `int_to_bytes`, `byte_transform`, `byte_checksum`, `constant_division`, `bigint_calculate`, `fixed_width_calculate`, `fixed_width_convert`, `fixed_width_shift`, `bitvector_calculate`, `bitvector_mask`, `float_encode`, `float_decode`, `float_scan`, `validate_batch` |
-| `address` | `rva_va`, `file_rva`, `relative_target`, `indexed_address`, `align_address`, `field_extent`, `struct_layout`, `pointer_convert` |
+| `integer` | `integer_view`, `int_convert`, `bytes_to_int`, `bytes_to_int_array`, `int_to_bytes`, `byte_transform`, `byte_checksum`, `constant_division`, `bigint_calculate`, `fixed_width_calculate`, `fixed_width_convert`, `fixed_width_shift`, `bitvector_calculate`, `bitvector_mask`, `simd_lanes`, `float_encode`, `float_decode`, `float_scan`, `float_ulp`, `validate_batch` |
+| `address` | `rva_va`, `file_rva`, `relative_target`, `indexed_address`, `align_address`, `field_extent`, `struct_layout`, `abi_layout`, `pointer_convert` |
 | `expression` | `evaluate` |
 | `scalar` | `rational_calculate`, `rational_to_decimal`, `decimal_calculate`, `modular_calculate`, `extended_gcd`, `is_prime`, `factor_bounded`, `euler_phi`, `combinatorial`, `binomial_pmf` |
 | `approximate` | `statistics_calculate`, `complex_calculate`, `vector_calculate`, `matrix_calculate`, `polynomial_roots`, `numerical_root`, `numerical_integrate`, `numerical_differentiate`, `normal_probability` |

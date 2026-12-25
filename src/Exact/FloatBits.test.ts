@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { floatDecode, floatEncode, floatScan } from "./FloatBits.js";
+import { floatDecode, floatEncode, floatScan, floatUlp } from "./FloatBits.js";
 
 const f32 = new Float32Array(1), u32 = new Uint32Array(f32.buffer);
 const f64 = new Float64Array(1), u64 = new BigUint64Array(f64.buffer);
@@ -14,6 +14,27 @@ function exactDecimal(value: number): string {
 }
 
 describe("IEEE 754 bit patterns", () => {
+    it("counts representable steps across zero while preserving signed-zero neighbors", () => {
+        expect(floatUlp("f32", "0x80000000", "0", "0")).toMatchObject({
+            distance: "0", sameBits: false, valid: true, nextDown: { bits: "0x80000001" }, nextUp: { bits: "0x00000001" }
+        });
+        expect(floatUlp("f16", "0x8001", "1", "1")).toMatchObject({ distance: "2", valid: false, nextUp: { decimal: "-0" } });
+        expect(floatUlp("bf16", "1")).toMatchObject({ nextDown: { decimal: "0" } });
+        expect(floatUlp("f32", "0xbf800000")).toMatchObject({ nextDown: { bits: "0xbf800001" }, nextUp: { bits: "0xbf7fffff" } });
+    });
+
+    it("handles binade boundaries, infinities and distances beyond safe integer precision", () => {
+        expect(floatUlp("f16", "0x0400", "0x03ff")).toMatchObject({ nextDown: { bits: "0x03ff" }, distance: "1" });
+        expect(floatUlp("bf16", "0x7f80")).toMatchObject({ nextDown: { bits: "0x7f7f" }, nextUp: { decimal: "Infinity" } });
+        expect(floatUlp("f64", "0xfff0000000000000", "0x7ff0000000000000")).toMatchObject({
+            distance: "18437736874454810624", nextUp: { bits: "0xffefffffffffffff" }, nextDown: { decimal: "-Infinity" }
+        });
+        expect(() => floatUlp("f32", "0x7fc00000")).toThrow("NaN");
+        expect(() => floatUlp("f16", "0", "0x7c01")).toThrow("NaN");
+        expect(() => floatUlp("f16", "0", undefined, "1")).toThrow("requires otherBits");
+        expect(() => floatUlp("f16", "0", "1", "-1")).toThrow("nonnegative");
+    });
+
     it("keeps the quiet bit out of the NaN payload in every format", () => {
         expect(floatDecode("f16", "0x7e01")).toMatchObject({ nanKind: "quiet", payloadWidth: 9, payload: { hexadecimal: "0x001" } });
         expect(floatDecode("bf16", "0x7f81")).toMatchObject({ nanKind: "signaling", payloadWidth: 6, payload: { hexadecimal: "0x01" } });

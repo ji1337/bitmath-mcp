@@ -1,7 +1,7 @@
 import { z } from "zod";
 const targets = [
     "integer_view", "bytes_to_int", "int_to_bytes", "byte_checksum", "constant_division",
-    "float_decode", "float_encode", "float_scan", "struct_layout", "field_extent",
+    "float_decode", "float_encode", "float_scan", "float_ulp", "simd_lanes", "struct_layout", "abi_layout", "field_extent",
     "relative_target", "rva_va", "file_rva", "align_address", "indexed_address", "pointer_convert"
 ];
 function readScalar(result, path) {
