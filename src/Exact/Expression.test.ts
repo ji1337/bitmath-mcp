@@ -1,10 +1,38 @@
 import { describe, expect, it } from "vitest";
 import { evaluateExpression, evaluateWord, parseExpression, parseWordExpression, show } from "./Expression.js";
 import { unsignedReturn } from "./WordInput.js";
+import { hexRaysReturn } from "./HexRaysInput.js";
 import { expressionEquivalence, expressionSimplify } from "./Symbolic.js";
 import { normalizeWord } from "./WordAlgebra.js";
 
 describe("word expression proofs", () => {
+    it("uses storage width for Hex-Rays fields, fixed rotations and concatenation", () => {
+        const word = (body: string, width: 32 | 64) => {
+            const type = width === 64 ? "__int64" : "int";
+            const input = hexRaysReturn(`${type} f(${type} x) { ${body} }`, width);
+            const ast = parseWordExpression(input.expression);
+            return (x: bigint) => evaluateWord(ast, width, false, { x: String(x) }).value;
+        };
+        expect(word("_WORD v; v=x; return HIBYTE(v);", 32)(0x12345678n)).toBe(0x56n);
+        expect(word("return HIBYTE(x);", 32)(0x12345678n)).toBe(0x12n);
+        expect(word("HIWORD(x) = 0x123456; return x;", 32)(0xaabbccddn)).toBe(0x3456ccddn);
+        expect(word("LODWORD(x) = 0x5678; return x;", 64)(0xaabbccddeeff1122n)).toBe(0xaabbccdd00005678n);
+        expect(word("return __PAIR16__(0x123, x);", 32)(0xabcdefn)).toBe(0x23efn);
+        for (const bytes of [1, 2, 4, 8]) {
+            const bits = BigInt(bytes * 8);
+            for (const count of [0n, 1n, bits - 1n, bits, bits + 3n]) {
+                const left = word(`return __ROL${bytes}__(x,${count});`, 64);
+                const right = word(`return __ROR${bytes}__(x,${count});`, 64);
+                const n = count % bits, mask = (1n << bits) - 1n;
+                for (const x of [0n, 1n, mask, 0xfedcba9876543210n]) {
+                    const value = x & mask;
+                    expect(left(x)).toBe(((value << n) | (value >> (bits - n))) & mask);
+                    expect(right(x)).toBe(((value >> n) | (value << (bits - n))) & mask);
+                }
+            }
+        }
+    });
+
     it("proves reordered products inside larger expressions without accepting unrelated operands", () => {
         const word = { width: 32, signed: false, overflow: "wrap" } as const;
         const compare = (a: string, b: string) => expressionEquivalence(a, b, word, 512, "native");

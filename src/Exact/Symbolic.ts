@@ -233,16 +233,18 @@ function reduce(info: Info, { width, signed }: Options): Ast {
     return visit(info.ast).node;
 }
 
-export function expressionSimplify(expression: string, options: Options, maxCases: number, solver?: Solver, syntax?: "c_uint32" | "c_uint64" | "hexrays") {
+export function expressionSimplify(expression: string, options: Options, maxCases: number, solver?: Solver,
+    syntax?: "c_uint32" | "c_uint64" | "hexrays", endianness?: "little" | "big") {
     const base = { kind: "expression_simplify", ...options };
     let info: Info;
     let input: ReturnType<typeof unsignedReturn> | undefined;
     let pseudo: ReturnType<typeof hexRaysReturn> | undefined;
+    if (endianness && syntax !== "hexrays") throw new NumericError("INVALID_ARGUMENTS", "endianness requires syntax hexrays");
     try {
         if (syntax === "hexrays") {
             if (options.signed || (options.width !== 32 && options.width !== 64))
                 throw new NumericError("INVALID_ARGUMENTS", "hexrays requires a confirmed 32 or 64 bit word and signed false");
-            input = pseudo = hexRaysReturn(expression, options.width);
+            input = pseudo = hexRaysReturn(expression, options.width, endianness);
             expression = input.expression;
             solver ??= "native";
         } else if (syntax) {
@@ -262,7 +264,15 @@ export function expressionSimplify(expression: string, options: Options, maxCase
     const warnings = [...info.warnings];
     if (pseudo?.excludedWrites.length) warnings.push("Global writes excluded. Verification covers only the return word.");
     if (pseudo?.opaqueWords) warnings.push("Byte inputs, rotations or remainders were modeled as arbitrary words. Only results independent of them are accepted.");
+    if (pseudo && options.width !== pseudo.declaredReturnWidth) {
+        warnings.push("The prototype declares a 64-bit return. Only the caller-selected low 32 bits are checked.");
+    }
     const facts = { ...base, before: summary(info), variables: info.names,
+        ...(pseudo ? { declaredReturnWidth: pseudo.declaredReturnWidth } : {}),
+        ...(pseudo?.returnRegister ? { returnRegister: pseudo.returnRegister } : {}),
+        ...(pseudo?.parameterRegisters ? { parameterRegisters: pseudo.parameterRegisters } : {}),
+        ...(pseudo?.localWidths ? { localWidths: pseudo.localWidths } : {}),
+        ...(pseudo?.endianness ? { endianness: pseudo.endianness } : {}),
         ...(pseudo ? { scope: pseudo.scope, assumptions: pseudo.assumptions, excludedWrites: pseudo.excludedWrites,
             opaqueWords: pseudo.opaqueWords, variables: pseudo.parameters } : {}),
         ...(input ? { syntax, functionName: input.functionName, parameters: input.parameters } : {}),

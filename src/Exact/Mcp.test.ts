@@ -298,6 +298,34 @@ describe("MCP exact tools", () => {
         }
     });
 
+    it("checks register annotations, returned bits and partial-word order in Hex-Rays input", async () => {
+        const client = await connectedClient("symbolic");
+        const name = "expression_simplify";
+        const opts = { syntax: "hexrays", width: 32, signed: false, overflow: "wrap" };
+        const call = async (expression: string, extra = {}) => (await client.callTool({
+            name, arguments: { ...opts, expression, ...extra }
+        })).structuredContent;
+        const fn = (body: string) => "int __usercall f@<eax>(int x@<ecx>) { " + body + " }";
+        expect(await call(fn("return __PAIR32__(HIWORD(x), LOWORD(x));"))).toMatchObject({
+            status: "verified", expression: "x", returnRegister: "eax", parameterRegisters: {x: "ecx"}, declaredReturnWidth: 32
+        });
+        expect(await call("__int64 __userpurge f@<rax>(__int64 x@<rcx>) { return __PAIR64__(HIDWORD(x), LODWORD(x)); }",
+            {width: 64})).toMatchObject({ verified: true, expression: "x" });
+        expect(await call("__int64 f(int x) { return x; }")).toMatchObject({ declaredReturnWidth: 64, warnings: expect.any(Array) });
+        expect(await call(fn("return BYTE1(x);"))).toMatchObject({ status: "unsupported", reason: expect.stringContaining("endianness") });
+        for (const endianness of ["little", "big"]) {
+            const expr = endianness === "little" ? "BYTE3(x)" : "BYTE0(x)";
+            expect(await call(fn("return HIBYTE(x) ^ " + expr + ";"), { endianness })).toMatchObject({ expression: "0" });
+            expect(await call(fn("BYTE1(x) = 0x1234; return BYTE1(x);"), { endianness }))
+                .toMatchObject({ endianness, expression: expect.stringMatching(/^(52|0x34)$/) });
+        }
+        expect(await call(fn("return BYTE4(x);"), {endianness:"little"})).toMatchObject({ verified: false, status:"unsupported" });
+        expect(await call(fn("return x;").replace("ecx","rcx"))).toMatchObject({ status: "unsupported" });
+        expect(await call(fn("char v1; v1=x; return v1;"))).toMatchObject({ verified: false, status: "unsupported" });
+        expect(await errorOf(client, name, { width: 32, signed: false, overflow: "wrap", expression: "x", endianness:"big" }))
+            .toMatchObject({ code: "INVALID_ARGUMENTS" });
+    });
+
     it("never exposes an unproved dependency on an abstracted operand", async () => {
         const client = await connectedClient("symbolic");
         const run = async (expr: string) => (await client.callTool({ name: "expression_simplify", arguments: {

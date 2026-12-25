@@ -577,7 +577,9 @@ For `verificationMethod: "c_statements"`, verification composes local identities
 }
 ```
 
-The result is `x + y`. **Only the return word is checked.** Inspect `excludedWrites` for constant stores such as `dword_401000 = 1`. Preserve them if reproducing the function. Selected rotations, byte inputs and remainders are treated as arbitrary words and must disappear from the result. Branches, pointer accesses, global reads and general calls are unsupported.
+The result is `x + y`. **Only the return word is checked.** Compare `declaredReturnWidth` with `width`. Keep any stores listed in `excludedWrites` when reproducing the function. Simple `__usercall` and `__userpurge` register annotations are checked against the requested width and returned as metadata.
+
+Use `"endianness": "little"` or `"big"` for indexed reads and writes such as `BYTE1(x)`. On a 32-bit word, `HIBYTE(x)` selects bits 31–24 regardless of byte order. The parser also handles unsigned `__PAIR16__`, `__PAIR32__`, `__PAIR64__` and constant-count `__ROLn__` / `__RORn__` helpers for 1, 2, 4 or 8 bytes within the word. Unresolved byte promotions, variable rotations and selected remainders must cancel. Branches, pointers, global reads and general calls are unsupported.
 
 **Verification** · On `expression_equivalence`, choose a proof method with `solver`. For single expressions, `expression_simplify` with a solver requires a final check before returning a changed formula. The original is retained on an inconclusive result.
 

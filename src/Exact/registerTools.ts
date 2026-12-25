@@ -50,8 +50,9 @@ function registerSymbolicTools(add: ToolAdder) {
     }, ({ left, right, maxCases = 16384, solver, ...word }) => expressionEquivalence(left, right, word, maxCases, solver));
     add("expression_simplify", "Simplify fixed-width expressions or straight-line unsigned C. Use solver native for automatic subexpression proofs. Copy cExpression into C when present. Unchanged does not imply minimality.", {
         ...options, expression: formula(),
-        syntax: z.enum(["c_uint32", "c_uint64", "hexrays"]).optional().describe("C source by return width, or hexrays for the return word only with confirmed 32/64-bit unsigned operations and logical shifts. Check excludedWrites. Omit for formulas.")
-    }, ({ expression, maxCases = 16384, solver, syntax, ...word }) => expressionSimplify(expression, word, maxCases, solver, syntax));
+        syntax: z.enum(["c_uint32", "c_uint64", "hexrays"]).optional().describe("C source by return width, or hexrays for the return word only with confirmed 32/64-bit unsigned operations and logical shifts. Check excludedWrites. Omit for formulas."),
+        endianness: z.enum(["little", "big"]).optional().describe("Hex-Rays only. Required for memory-indexed helpers such as BYTE1 and WORD2. LO/HI select by significance.")
+    }, ({ expression, maxCases = 16384, solver, syntax, endianness, ...word }) => expressionSimplify(expression, word, maxCases, solver, syntax, endianness));
 }
 
 function registerIntegerTools(add: ToolAdder) {
