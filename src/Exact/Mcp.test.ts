@@ -280,6 +280,37 @@ describe("MCP exact tools", () => {
         }
     });
 
+    it("scopes Hex-Rays proofs to return bits and records excluded writes", async () => {
+        const client = await connectedClient("symbolic");
+        const args = { width: 32, signed: false, overflow: "wrap", syntax: "hexrays" };
+        const run = async (body: string) => (await client.callTool({ name: "expression_simplify", arguments: {
+            ...args, expression: `__int64 __fastcall demo(int x, unsigned int y) { ${body} }`
+        } })).structuredContent;
+        const sample = await run("int v2; // edx\ndword_401000 = 1; v2 = (unsigned int)(x ^ y); return v2 + 2 * (x & y);");
+        expect(sample).toMatchObject({ verified: true, scope: "return_value", excludedWrites: ["dword_401000 = 1"],
+            expression: "x + y", warnings: expect.any(Array) });
+        expect(await run("int v2; v2 = x; LOBYTE(v2) = y; return (unsigned __int8)v2 - (_BYTE)y;"))
+            .toMatchObject({ verified: true, expression: "0" });
+        for (const body of ["int v2; return v2;", "dword_401000 = 1; return dword_401000;", "x++; return x;",
+            "int v2; if (x) v2=y; return v2;", "return foo(x);", "return x >> 32;", "return x % 0;",
+            "return x % 3u;", "return x & 1 == 0;", "return (int32_t)x;", "return (unsigned __int64)x;"]) {
+            expect(await run(body), body).toMatchObject({ verified: false, status: "unsupported" });
+        }
+    });
+
+    it("never exposes an unproved dependency on an abstracted operand", async () => {
+        const client = await connectedClient("symbolic");
+        const run = async (expr: string) => (await client.callTool({ name: "expression_simplify", arguments: {
+            width: 32, signed: false, overflow: "wrap", syntax: "hexrays", solver: "native",
+            expression: `int __cdecl sample(int x) { char v1; int v2; v2=__ROL4__(x,v1); return ${expr}; }`
+        } })).structuredContent;
+        expect(await run("x + (v2 & ~v2)")).toMatchObject({ verified: true, expression: "x", variables: ["x"] });
+        expect(await run("x ^ v2")).toMatchObject({ verified: false });
+        expect(await run("(x % 17u) - (x % 17u)")).toMatchObject({ verified: true, expression: "0" });
+        expect(await run("(x % 17u) - (x % 19u)")).toMatchObject({ verified: false });
+        expect(await run("((x & 1) == 0) ^ ((x & 1) != 0)")).toMatchObject({ verified: true, expression: "1" });
+    });
+
     it("accepts long single-return uint32_t functions only in the explicit C subset", async () => {
         const client = await connectedClient("symbolic");
         const name = "expression_simplify";

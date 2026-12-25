@@ -21,6 +21,9 @@ type OperandContext = "value" | "parameter" | "mask";
 // Python-style ranks: bitwise operators bind tighter than comparisons, so `x & 0xff == 0x41` means `(x & 0xff) == 0x41`.
 const precedence: Record<string, number> = { "||": 1, "&&": 2, "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3, "|": 4, "^": 5, "&": 6, "<<": 7, ">>": 7, ">>>": 7, "+": 8, "-": 8, "*": 9, "/": 9, "%": 9, "**": 10 };
 const POWER_RANK = precedence["**"];
+// In C, equality binds more tightly than &, ^ and |. Keep ranks integral
+// because left-associative parsing recurses with rank + 1.
+const cPrecedence: Record<string, number> = { ...precedence, "|": 3, "^": 4, "&": 5, "==": 6, "!=": 6 };
 const NUMBER_TEXT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const IDENTIFIER = /^[A-Za-z_][A-Za-z_0-9]*$/;
 export const MAX_STEPS = 64;
@@ -85,7 +88,8 @@ class Parser {
         if (depth > this.parseDepth) throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
         let left = this.primary(depth + 1);
         while (this.peek().type === "op") {
-            const op = this.peek().text, rank = precedence[op];
+            const op = this.peek().text;
+            const rank = (this.cWords ? cPrecedence : precedence)[op];
             if (rank === undefined || rank < minPrecedence) break;
             this.take(); left = { type: "binary", op, left, right: this.expression(rank + (op === "**" ? 0 : 1), depth + 1) };
         }
@@ -94,7 +98,7 @@ class Parser {
     private primary(depth: number): Ast {
         if (depth > this.parseDepth) throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
         const token = this.take();
-        if (this.cWords && token.text === "(" && /^(?:u?int(?:32|64)_t)$/.test(this.peek().text)
+        if (this.cWords && token.text === "(" && /^(?:u?int(?:8|16|32|64)_t)$/.test(this.peek().text)
             && this.tokens[this.index + 1]?.text === ")") {
             const op = this.take().text;
             this.take(")");

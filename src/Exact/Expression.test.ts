@@ -5,6 +5,26 @@ import { expressionEquivalence, expressionSimplify } from "./Symbolic.js";
 import { normalizeWord } from "./WordAlgebra.js";
 
 describe("word expression proofs", () => {
+    it("proves reordered products inside larger expressions without accepting unrelated operands", () => {
+        const word = { width: 32, signed: false, overflow: "wrap" } as const;
+        const compare = (a: string, b: string) => expressionEquivalence(a, b, word, 512, "native");
+        expect(compare("(a * b + c) ^ 0x42", "66 ^ (c + (b * a))")).toMatchObject({
+            verified: true, method: "commutativity" });
+        expect(compare("((x*y) >> 3) << 3", "(y*x) & 0xfffffff8")).toMatchObject({ verified: true });
+        expect(compare("((x*y) >> 3) << 3", "_product0 & 0xfffffff8")).not.toMatchObject({ verified: true });
+        expect(compare("a*b - c", "c - b*a")).toMatchObject({ status: "counterexample" });
+        expect(compare("(x|y)-(y&x)", "x^y")).toMatchObject({ verified: true });
+    });
+
+    it("preserves a low-word cast under a 64-bit unsigned product", () => {
+        const word = { width: 64, signed: false, overflow: "wrap" } as const;
+        const code = "__int64 __fastcall sample(__int64 x) { return 2LL * ((unsigned int)x & 0xFFFFFFFD) - (x ^ 2); }";
+        const r = expressionSimplify(code, word, 512, "native", "hexrays");
+        if (!("expression" in r) || !r.expression) throw new Error("Expected a return word");
+        const actual = evaluateWord(parseWordExpression(r.expression), 64, false, {x:"0x100000002"}).value;
+        expect(actual).toBe(BigInt.asUintN(64, -(1n << 32n)));
+    });
+
     it("shares identical syntax without conflating cast types or literal suffixes", () => {
         const tree = parseWordExpression("((int32_t)a + 1U) ^ ((int32_t)a + 1U)", true);
         if (tree.type !== "binary") throw new Error("Missing operands");

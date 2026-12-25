@@ -1,9 +1,10 @@
 import { evaluateWord, isStepName, parseWordExpression, show } from "./Expression.js";
-import { formatBits, NumericError, rawBits } from "./Numeric.js";
+import { formatBits, NumericError, parseInteger, rawBits } from "./Numeric.js";
 import { abstractWords, synthesize } from "./WordSynthesis.js";
 import { proveWithZ3 } from "./WordSolver.js";
 import { normalizeWord } from "./WordAlgebra.js";
 import { unsignedReturn } from "./WordInput.js";
+import { hexRaysReturn } from "./HexRaysInput.js";
 import { simplifyStatements } from "./WordStatements.js";
 import { proveWithDiagram } from "./WordDecision.js";
 // Bitwise nodes act independently at each position. An additive node is a sum
@@ -80,6 +81,48 @@ export function expressionEquivalence(left, right, options, maxCases, solver) {
     const fallback = compareWords(left, right, options, maxCases, true, "bdd");
     return { ...fallback, previousChecks: "checked" in result ? result.checked : 0 };
 }
+// Canonicalize commutative operands without moving a value across a shift,
+// subtraction or cast. This avoids building a diagram for reordered products.
+function commutativeKey(n) {
+    if (n.type === "unary")
+        return "(" + n.op + commutativeKey(n.child) + ")";
+    if (n.type !== "binary")
+        return n.type === "literal" ? parseInteger(n.text).toString() : show(n);
+    let a = commutativeKey(n.left), b = commutativeKey(n.right);
+    if (["+", "*", "&", "|", "^"].includes(n.op) && a > b)
+        [a, b] = [b, a];
+    return "(" + a + " " + n.op + " " + b + ")";
+}
+// Treat a product as an arbitrary word. Equality for all such words proves
+// the original identity. A mismatch might be unreachable and is discarded.
+function zeroForAllProducts(ast, names, options) {
+    const symbols = new Map(), inputs = new Set(names);
+    let serial = 0;
+    function replace(n) {
+        if (n.type === "unary")
+            return { ...n, child: replace(n.child) };
+        if (n.type !== "binary")
+            return n;
+        if (n.op === "*" && n.left.type !== "literal" && n.right.type !== "literal") {
+            const key = commutativeKey(n);
+            let variable = symbols.get(key);
+            if (!variable) {
+                let text;
+                do {
+                    text = "_product" + serial++;
+                } while (inputs.has(text));
+                inputs.add(text);
+                variable = { type: "variable", text };
+                symbols.set(key, variable);
+            }
+            return variable;
+        }
+        return { ...n, left: replace(n.left), right: replace(n.right) };
+    }
+    const reduced = replace(ast);
+    return symbols.size > 0 && symbols.size <= 8 &&
+        proveWithDiagram(reduced, { type: "literal", text: "0" }, [...inputs], options).verified;
+}
 function compareWords(left, right, options, maxCases, algebra, solver) {
     const { width, signed } = options;
     const base = { kind: "expression_equivalence", ...options };
@@ -102,6 +145,9 @@ function compareWords(left, right, options, maxCases, algebra, solver) {
         return { ...facts, status: "verified", equivalent: true, verified: true, method: "identical_ast", checked: 0 };
     }
     const additive = a.shape !== "general" && b.shape !== "general";
+    if (algebra === "native" && !signed && !additive && commutativeKey(a.ast) === commutativeKey(b.ast)) {
+        return { ...facts, status: "verified", equivalent: true, verified: true, method: "commutativity", checked: 0 };
+    }
     const method = additive ? "bit_positions" : "exhaustive";
     // For additive F, F(x) = F(0) + sum_i (F(x masked to bit i) - F(0)).
     // This holds even with position-dependent masks. Check zero once and
@@ -117,6 +163,9 @@ function compareWords(left, right, options, maxCases, algebra, solver) {
         if (difference.ast.type === "literal" && difference.ast.text === "0") {
             return { ...facts, method: difference.projections ? "word_algebra_bdd" : "word_algebra",
                 checked: residueCases, status: "verified", verified: true, equivalent: true };
+        }
+        if (algebra === "native" && width <= 128 && zeroForAllProducts(difference.ast, names, options)) {
+            return { ...facts, method: "product_substitution", checked: residueCases, status: "verified", verified: true, equivalent: true };
         }
     }
     const input = Object.create(null);
@@ -220,8 +269,16 @@ export function expressionSimplify(expression, options, maxCases, solver, syntax
     const base = { kind: "expression_simplify", ...options };
     let info;
     let input;
+    let pseudo;
     try {
-        if (syntax) {
+        if (syntax === "hexrays") {
+            if (options.signed || (options.width !== 32 && options.width !== 64))
+                throw new NumericError("INVALID_ARGUMENTS", "hexrays requires a confirmed 32 or 64 bit word and signed false");
+            input = pseudo = hexRaysReturn(expression, options.width);
+            expression = input.expression;
+            solver ??= "native";
+        }
+        else if (syntax) {
             const width = syntax === "c_uint32" ? 32 : 64;
             if (options.signed || options.width !== width)
                 throw new NumericError("INVALID_ARGUMENTS", `${syntax} requires width ${width} and signed false`);
@@ -239,10 +296,17 @@ export function expressionSimplify(expression, options, maxCases, solver, syntax
     catch (error) {
         return { ...base, ...unsupported(error) };
     }
+    const warnings = [...info.warnings];
+    if (pseudo?.excludedWrites.length)
+        warnings.push("Global writes excluded. Verification covers only the return word.");
+    if (pseudo?.opaqueWords)
+        warnings.push("Byte inputs, rotations or remainders were modeled as arbitrary words. Only results independent of them are accepted.");
     const facts = { ...base, before: summary(info), variables: info.names,
+        ...(pseudo ? { scope: pseudo.scope, assumptions: pseudo.assumptions, excludedWrites: pseudo.excludedWrites,
+            opaqueWords: pseudo.opaqueWords, variables: pseudo.parameters } : {}),
         ...(input ? { syntax, functionName: input.functionName, parameters: input.parameters } : {}),
         ...(syntax === "c_uint64" ? { cAssumptions: ["32-bit int", "64-bit long long", "two's-complement signed casts truncate to low bits", "arithmetic signed right shift"] } : {}),
-        ...(info.warnings.length ? { warnings: info.warnings } : {}) };
+        ...(warnings.length ? { warnings } : {}) };
     let budget = Math.min(maxCases, Math.floor(1_000_000 / (2 * info.nodes)));
     let blocks = 0, projections = 0;
     let checked = 0, exhausted = false;
@@ -408,6 +472,9 @@ export function expressionSimplify(expression, options, maxCases, solver, syntax
             method = verificationMethod;
         }
         else if (!proof.verified && (best !== expression || proof.status !== "counterexample")) {
+            if (pseudo?.opaqueWords)
+                return { ...facts, status: "unknown", verified: false, equivalent: null,
+                    reason: "Could not prove independence from all abstracted operands" };
             return { ...facts, changed: false, expression, method: verificationMethod, checked, verified: false,
                 rejectedExpression: candidate, status: proof.status, equivalent: proof.equivalent,
                 ...("reason" in proof ? { reason: proof.reason } : {}),
@@ -415,9 +482,13 @@ export function expressionSimplify(expression, options, maxCases, solver, syntax
         }
     }
     const changed = best !== expression;
+    if (pseudo?.opaqueWords && after.names.some(name => name.startsWith("_opaque"))) {
+        return { ...facts, status: "unsupported", verified: false, equivalent: null,
+            reason: "The return word still depends on an abstracted byte, rotation or remainder" };
+    }
     return { ...facts, status: changed ? "verified" : "unchanged", expression: best, changed,
         ...(blocks > 1 ? { blocks } : {}), ...(projections ? { projections } : {}),
-        eliminatedVariables: info.names.filter(name => !after.names.includes(name)),
+        eliminatedVariables: (pseudo?.parameters ?? info.names).filter(name => !after.names.includes(name)),
         ...(solver && changed ? { verification: solver, verificationMethod } : {}),
         verified: changed, method, checked, after: summary(after), budgetExhausted: exhausted || checked >= budget && !changed };
 }

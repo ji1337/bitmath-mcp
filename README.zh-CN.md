@@ -435,6 +435,17 @@ bitmath-mcp v0.10.0 实际返回的部分字段
 
 `verificationMethod: "c_statements"` 表示按赋值顺序替换，组合局部恒等式和有界验证结果，未额外运行独立的整函数求解器。可查看 `rules` 和 `parameterWidths`。复制回 C 时应使用 `cExpression`，例如两个 32 位参数做 64 位乘法时需写成 `(uint64_t)x * (uint64_t)y`，以免乘积提前截断。
 
+**Hex-Rays 伪代码（本地源码版）** · 先从汇编确认返回位宽、无符号回绕和逻辑右移，再向 `expression_simplify` 传入 `syntax: "hexrays"`。即使反编译器把 EAX 返回值标成 `__int64`，工具也以调用方提供的位宽为准。
+
+```json
+{
+  "syntax": "hexrays", "width": 32, "signed": false, "overflow": "wrap", "solver": "native",
+  "expression": "__int64 __fastcall f(int x, int y) { int v2; dword_401000 = 1; v2 = x ^ y; return v2 + 2 * (x & y); }"
+}
+```
+
+结果为 `x + y`。**只验证返回值**，`excludedWrites` 会列出 `dword_401000 = 1` 这类写入常量的语句。还原完整函数时仍需保留这些写入。部分旋转、字节输入和余数会按任意值处理，只有证明结果与它们无关时才能消去。不支持分支、指针访问、全局读取或任意函数调用。
+
 **指定验证方式** · 在 `expression_equivalence` 中用 `solver` 选择判等方式。使用 `expression_simplify` 化简单个表达式时，指定该参数会对化简结果再做一次检查，无法确认时保留原式。
 
 | 选项 | 行为 |

@@ -568,6 +568,17 @@ For a single expression, `solver: "native"` checks the result against the transl
 
 For `verificationMethod: "c_statements"`, verification composes local identities and bounded checks as each statement is substituted. It does not run an independent whole-program solver. Check `rules` and `parameterWidths`. Use `cExpression` when copying the result into C. For example, a 64-bit product of two 32-bit parameters needs `(uint64_t)x * (uint64_t)y` to avoid truncation.
 
+**Hex-Rays pseudocode (local checkout)** · In `expression_simplify`, use `syntax: "hexrays"` only after confirming the return width, unsigned wrapping operations and logical right shifts in the disassembly. The width comes from the caller, even when the decompiler prints `__int64` for an EAX result.
+
+```json
+{
+  "syntax": "hexrays", "width": 32, "signed": false, "overflow": "wrap", "solver": "native",
+  "expression": "__int64 __fastcall f(int x, int y) { int v2; dword_401000 = 1; v2 = x ^ y; return v2 + 2 * (x & y); }"
+}
+```
+
+The result is `x + y`. **Only the return word is checked.** Inspect `excludedWrites` for constant stores such as `dword_401000 = 1`. Preserve them if reproducing the function. Selected rotations, byte inputs and remainders are treated as arbitrary words and must disappear from the result. Branches, pointer accesses, global reads and general calls are unsupported.
+
 **Verification** · On `expression_equivalence`, choose a proof method with `solver`. For single expressions, `expression_simplify` with a solver requires a final check before returning a changed formula. The original is retained on an inconclusive result.
 
 | Solver | Behavior |

@@ -50,7 +50,7 @@ function registerSymbolicTools(add: ToolAdder) {
     }, ({ left, right, maxCases = 16384, solver, ...word }) => expressionEquivalence(left, right, word, maxCases, solver));
     add("expression_simplify", "Simplify fixed-width expressions or straight-line unsigned C. Use solver native for automatic subexpression proofs. Copy cExpression into C when present. Unchanged does not imply minimality.", {
         ...options, expression: formula(),
-        syntax: z.enum(["c_uint32", "c_uint64"]).optional().describe("C source with one final return. Choose by return width. Use native for straight-line unsigned locals. Single-expression c_uint64 permits signed casts and arithmetic right shifts. Omit for formulas.")
+        syntax: z.enum(["c_uint32", "c_uint64", "hexrays"]).optional().describe("C source by return width, or hexrays for the return word only with confirmed 32/64-bit unsigned operations and logical shifts. Check excludedWrites. Omit for formulas.")
     }, ({ expression, maxCases = 16384, solver, syntax, ...word }) => expressionSimplify(expression, word, maxCases, solver, syntax));
 }
 

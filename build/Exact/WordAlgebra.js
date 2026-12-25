@@ -474,6 +474,12 @@ function normalizeBlock(root, width, caseBudget, cache) {
         if (rebuilt.type === "binary") {
             const { op, left, right } = rebuilt;
             best = unrotate(rebuilt) ?? (op === "^" || rotation(rebuilt) ? xorRotations(rebuilt) : rebuilt);
+            if (op === "-" && left.type === "binary" && left.op === "|" && right.type === "binary" && right.op === "&") {
+                const u = show(left.left), v = show(left.right);
+                const x = show(right.left), y = show(right.right);
+                if ((u === x && v === y) || (u === y && v === x))
+                    best = binary("^", left.left, left.right);
+            }
             const count = numberOf(right);
             const m = masked(rebuilt);
             if (m && m.mask <= 255n && zeroResidue(m.value, m.mask))
