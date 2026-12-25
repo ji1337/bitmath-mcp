@@ -55,7 +55,41 @@ export function synthesize(ast: Ast, names: string[], { width, signed }: Word, a
         const x = names[0];
         if (offset !== 0n) forms.push(`${x} ^ ${pattern(offset)}`, `${x} | ${pattern(offset)}`, `~${x}`);
     }
+    // Recover a pairwise XOR or OR inside a longer sum, even when there are
+    // unrelated terms. The caller still checks every proposed expression.
     const parts: string[] = [];
+    // Two complementary masks can share an unmasked base coefficient.
+    // This saves one AND and keeps the original bit-position checks.
+    for (const weights of groups.values()) {
+        if (weights.size !== 2) continue;
+        const [[a, x], [b, y]] = [...weights];
+        if ((x ^ y) !== full) continue;
+        const base = a < 0n && b >= 0n ? b : a;
+        const diff = BigInt.asIntN(width, (base === a ? b : a) - base);
+        weights.clear();
+        weights.set(base, full);
+        if (diff) {
+            let significant = full;
+            for (let c = diff; !(c & 1n); c >>= 1n) significant >>= 1n;
+            const mask = significant & (base === a ? y : x);
+            if (mask) weights.set(diff, mask);
+        }
+    }
+    for (const [subset, weights] of groups) {
+        const first = subset & -subset, second = subset ^ first;
+        if (!second || (second & (second - 1)) !== 0) continue;
+        const a = groups.get(first), b = groups.get(second);
+        if (!a || !b) continue;
+        for (const [c, mask] of a) {
+            if (mask !== full || b.get(c) !== full || c !== 1n) continue;
+            const op = weights.get(-2n) === full ? "^" : weights.get(-1n) === full ? "|" : undefined;
+            if (!op) continue;
+            parts.push((parts.length ? " + " : "") + "(" + names[Math.log2(first)] + " " + op + " " + names[Math.log2(second)] + ")");
+            weights.delete(op === "^" ? -2n : -1n);
+            a.delete(c);
+            b.delete(c);
+        }
+    }
     for (const [subset, byCoefficient] of groups) {
         const basis = names.filter((_, i) => subset & (1 << i)).join(" & ");
         for (const [coefficient, mask] of byCoefficient) {

@@ -1,8 +1,85 @@
 import { describe, expect, it } from "vitest";
-import { evaluateExpression } from "./Expression.js";
+import { evaluateExpression, evaluateWord, parseExpression, show } from "./Expression.js";
 import { expressionEquivalence, expressionSimplify } from "./Symbolic.js";
+import { normalizeWord } from "./WordAlgebra.js";
 
 describe("word expression proofs", () => {
+    it("proves general word identities with decision diagrams and replays differing bits", () => {
+        const options = { width: 32, signed: true, overflow: "wrap" } as const;
+        const prove = (left: string, right: string) => expressionEquivalence(left, right, options, 1, "bdd");
+        expect(prove("(x ^ y) + 2 * (x & y)", "x+y")).toMatchObject({ method: "bdd", verified: true });
+        expect(prove("x >> 32", "x >> 31")).toMatchObject({ verified: true });
+        expect(prove("x >>> 32", "0")).toMatchObject({ verified: true });
+        expect(prove("x >> 8", "x >>> 8")).toMatchObject({ status: "counterexample", equivalent: false,
+            counterexample: { variables: { x: "-2147483648" } } });
+        expect(prove("1", "0")).toMatchObject({ status: "counterexample" });
+        expect(prove("x*y", "y*x")).toMatchObject({ status: "unknown", equivalent: null, verified: false });
+        expect(expressionEquivalence("x*(y+z)", "x*y+x*z", { ...options, width: 5 }, 1, "native"))
+            .toMatchObject({ method: "bdd", verified: true, previousChecks: 1 });
+    });
+
+    it("compares BDD decisions with exhaustive four-bit arithmetic and checks every witness", () => {
+        const formulas = ["x", "0", "-x", "x-y", "x+(-y)", "x*y", "y*x", "x | y", "~(~x & ~y)",
+            "(x ^ y) + 2*(x & y)", "x+y", "x>>2", "x>>>2", "x<<1", "x+x", "x&~x"];
+        for (const signed of [true, false]) {
+            const word = { width: 4, signed, overflow: "wrap" } as const;
+            const trees = formulas.map(f => parseExpression(f));
+            const tables = trees.map(tree => Array.from({length: 256}, (_, i) => {
+                const input = (v: number) => String(signed && v >= 8 ? v - 16 : v);
+                return evaluateWord(tree, 4, signed, { x: input(i >> 4), y: input(i & 15) }).value;
+            }));
+            for (const [i, left] of formulas.entries()) for (const [j, right] of formulas.entries()) {
+                const r = expressionEquivalence(left, right, word, 1, "bdd");
+                expect(r.equivalent, `${left} vs ${right}`).toBe(tables[i].every((v, k) => v === tables[j][k]));
+                if ("counterexample" in r && r.counterexample) {
+                    const vars = r.counterexample.variables;
+                    expect(evaluateWord(trees[i], 4, signed, vars).value).not.toBe(evaluateWord(trees[j], 4, signed, vars).value);
+                }
+            }
+        }
+    });
+
+    it("collects products in the word ring without treating arithmetic multiplication as AND", () => {
+        const options = { signed: false, width: 32, overflow: "wrap" } as const;
+        const check = (left: string, right: string) => expressionEquivalence(left, right, options, 512);
+        expect(check("(x|y)*(x&y) + (x&~y)*(~x&y)", "x*y")).toMatchObject({ verified: true, method: "word_algebra" });
+        expect(check("(x+65536*y)*(x-65536*y)", "x*x")).toMatchObject({ verified: true });
+        expect(check("x*x", "x")).toMatchObject({ status: "counterexample" });
+        expect(check("((x>>5)<<5) + (x&31)", "x")).toMatchObject({ verified: true });
+        expect(check("(x*x)&2", "0")).toMatchObject({ verified: true });
+        expect(check("(x*(x+1)*(x+2)*(x+3)) & 7", "0")).toMatchObject({ verified: true });
+        expect(check("(x>>8)&1", "0")).toMatchObject({ status: "counterexample" });
+        expect(check("((x>>12)&1)", "0")).toMatchObject({ status: "unknown" });
+    });
+
+    it("reverses complementary rotations only when the shifted inputs agree", () => {
+        const options = { signed: false, width: 16, overflow: "wrap" } as const;
+        const a = "(((x << 4) | (x >> 12)) ^ 0x1234)";
+        const result = expressionSimplify(`((${a} >> 4) | (${a} << 12)) ^ 0x4123`, options, 256);
+        expect(result).toMatchObject({ verified: true, expression: "x" });
+        expect(expressionEquivalence("(((x << 4) | (y >> 12)) >> 4) | (((x << 4) | (y >> 12)) << 12)", "x",
+            options, 256)).not.toMatchObject({ equivalent: true });
+    });
+
+    it("compares bounded algebraic rewrites against independent small-word evaluation", () => {
+        let seed = 0x51da42;
+        const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+        const build = (depth: number): string => {
+            if (!depth) return ["x","y","1","2","3","5","6","7"][next() >>> 29];
+            const op = ["&","|","^","+","-","*","<<",">>"][next() >>> 29];
+            const child = build(depth - 1);
+            return `(${next() >>> 31 ? "~" : ""}${child} ${op} ${op.length === 2 ? next() % 5 : build(depth - 1)})`;
+        };
+        for (let i = 0; i < 64; i++) {
+            const tree = parseExpression(build(3));
+            const reduced = normalizeWord(tree, 3, 128).ast;
+            for (let x = 0; x < 8; x++) for (let y = 0; y < 8; y++) {
+                const vars = { x: String(x), y: String(y) };
+                expect(evaluateWord(reduced, 3, false, vars).value, show(tree)).toBe(evaluateWord(tree, 3, false, vars).value);
+            }
+        }
+    });
+
     it("reconstructs masked coefficients, offsets and sums with several inputs", () => {
         const options = { signed: false, width: 32, overflow: "wrap" } as const;
         const examples = [
@@ -26,7 +103,7 @@ describe("word expression proofs", () => {
         const options = { signed: false, width: 32, overflow: "wrap" } as const;
         expect(expressionSimplify("((x*y) ^ _word0) + 2*((y*x) & _word0)", options, 4096))
             .toMatchObject({ method: "substitution", verified: true, after: { nodes: 5 } });
-        expect(expressionSimplify("((x ^ y) + 2 * (x & y)) * z", options, 4096))
+        expect(expressionSimplify("((x ^ y) + 2 * (x & y)) * z", { ...options, signed: true }, 4096))
             .toMatchObject({ method: "subexpressions", verified: true, after: { nodes: 5 } });
         expect(expressionSimplify("(x * y) - (y * x)", options, 4096))
             .toMatchObject({ verified: true, expression: "0" });

@@ -17,7 +17,7 @@ const NUMBER_FUNCTIONS = {
     floor: Math.floor, ceil: Math.ceil, round: Math.round, trunc: Math.trunc,
     round_away: value => value < 0 ? -Math.round(-value) : Math.round(value)
 };
-function lex(expression) {
+function lex(expression, maxTokens = 256) {
     if (expression.length > 4096)
         throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression is too long");
     const tokens = [];
@@ -34,8 +34,8 @@ function lex(expression) {
         if (!match)
             throw new NumericError("INVALID_EXPRESSION", `Unexpected character at offset ${i}`, { position: i, token: expression[i] });
         tokens.push({ type: number ? "number" : name ? "name" : "op", text: match[0], offset: i });
-        if (tokens.length > 256)
-            throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression has too many tokens");
+        if (tokens.length > maxTokens)
+            throw new NumericError("EXPRESSION_TOO_COMPLEX", `Expression exceeds ${maxTokens} tokens`);
         i += match[0].length;
     }
     tokens.push({ type: "end", text: "", offset: expression.length });
@@ -606,8 +606,8 @@ function evaluateAst(ast, options, bindings) {
         evaluator.warnings.add(`Intermediate overflow handled with ${options.overflow ?? "error"}`);
     return { value, evaluator };
 }
-export function parseExpression(expression) {
-    return new Parser(lex(expression)).parse();
+export function parseExpression(expression, maxTokens = 256) {
+    return new Parser(lex(expression, maxTokens)).parse();
 }
 // The symbolic tools use the same literal, signed mask and wrap semantics as evaluate.
 export function evaluateWord(node, width, signed, variables, mask = false) {

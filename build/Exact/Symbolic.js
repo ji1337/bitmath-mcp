@@ -2,14 +2,19 @@ import { evaluateWord, isStepName, parseExpression, show } from "./Expression.js
 import { formatBits, NumericError, rawBits } from "./Numeric.js";
 import { abstractWords, synthesize } from "./WordSynthesis.js";
 import { proveWithZ3 } from "./WordSolver.js";
+import { normalizeWord } from "./WordAlgebra.js";
+import { unsignedReturn } from "./WordInput.js";
+import { proveWithDiagram } from "./WordDecision.js";
 // Bitwise nodes act independently at each position. An additive node is a sum
 // of such contributions modulo 2^width. Arithmetic inside a bitwise operation
 // can mix positions, so it must not inherit this property.
 function inspect(text, options) {
-    const ast = parseExpression(text);
+    const ast = parseExpression(text, 2048);
     const names = new Set(), seen = new Set();
     let nodes = 0, repeated = 0;
-    function visit(node) {
+    function visit(node, depth = 0) {
+        if (depth > 64)
+            throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
         nodes++;
         if (node.type === "literal")
             return "constant";
@@ -28,21 +33,21 @@ function inspect(text, options) {
         if (node.type === "unary") {
             if (node.op === "!")
                 throw new NumericError("UNSUPPORTED", "Boolean negation is not a word operation");
-            const shape = visit(node.child);
+            const shape = visit(node.child, depth + 1);
             return node.op === "-" && shape === "bitwise" ? "additive" : shape;
         }
         if (["<<", ">>", ">>>"].includes(node.op)) {
             if (node.right.type !== "literal")
                 throw new NumericError("UNSUPPORTED", "Shifts require a literal count");
-            const shape = visit(node.left);
-            visit(node.right);
+            const shape = visit(node.left, depth + 1);
+            visit(node.right, depth + 1);
             if (shape === "constant")
                 return shape;
             return node.op === "<<" && shape !== "general" ? "additive" : "general";
         }
         if (!["+", "-", "*", "&", "|", "^"].includes(node.op))
             throw new NumericError("UNSUPPORTED", `Unsupported operator: ${node.op}`);
-        const a = visit(node.left), b = visit(node.right);
+        const a = visit(node.left, depth + 1), b = visit(node.right, depth + 1);
         if (a === "constant" && b === "constant")
             return "constant";
         if (a === "general" || b === "general")
@@ -69,6 +74,15 @@ function unsupported(error) {
     return { status: "unsupported", equivalent: null, verified: false, reason: error.message };
 }
 export function expressionEquivalence(left, right, options, maxCases, solver) {
+    if (solver !== "native")
+        return compareWords(left, right, options, maxCases, true, solver);
+    const result = compareWords(left, right, options, maxCases, true);
+    if (result.status !== "unknown")
+        return result;
+    const fallback = compareWords(left, right, options, maxCases, true, "bdd");
+    return { ...fallback, previousChecks: "checked" in result ? result.checked : 0 };
+}
+function compareWords(left, right, options, maxCases, algebra, solver) {
     const { width, signed } = options;
     const base = { kind: "expression_equivalence", ...options };
     let a, b;
@@ -84,6 +98,8 @@ export function expressionEquivalence(left, right, options, maxCases, solver) {
     const facts = { ...base, variables: names, left: summary(a), right: summary(b), ...(warnings.length ? { warnings } : {}) };
     if (solver === "z3")
         return { ...facts, method: "z3", ...proveWithZ3(a.ast, b.ast, names, options) };
+    if (solver === "bdd")
+        return { ...facts, method: "bdd", ...proveWithDiagram(a.ast, b.ast, names, options) };
     if (show(a.ast) === show(b.ast)) {
         return { ...facts, status: "verified", equivalent: true, verified: true, method: "identical_ast", checked: 0 };
     }
@@ -96,12 +112,20 @@ export function expressionEquivalence(left, right, options, maxCases, solver) {
     const subsets = (1n << BigInt(names.length)) - 1n;
     const required = additive ? 1n + BigInt(width) * subsets : 1n << BigInt(width * names.length);
     const limit = Math.min(maxCases, Math.floor(1_000_000 / (a.nodes + b.nodes)));
+    let residueCases = 0;
+    if (algebra && !signed && !additive && required > BigInt(limit)) {
+        const difference = normalizeWord({ type: "binary", op: "-", left: a.ast, right: b.ast }, width, Math.floor(limit / 2));
+        residueCases = difference.checked;
+        if (difference.ast.type === "literal" && difference.ast.text === "0") {
+            return { ...facts, method: "word_algebra", checked: residueCases, status: "verified", verified: true, equivalent: true };
+        }
+    }
     const input = Object.create(null);
     const word = (n) => ({ decimal: String(n), ...formatBits(rawBits(n, width), width) });
-    const cases = { ...facts, method, caseLimit: limit,
+    const cases = { ...facts, method, caseLimit: limit - residueCases, ...(residueCases ? { residueCases } : {}),
         ...(required <= BigInt(Number.MAX_SAFE_INTEGER) ? { requiredCases: Number(required) } : { requiredCases: "above_safe_integer" }) };
     let checked = 0;
-    while (checked < limit && BigInt(checked) < required) {
+    while (checked < limit - residueCases && BigInt(checked) < required) {
         const index = BigInt(checked);
         let assignment = index, bit = 0n;
         if (additive && index > 0n) {
@@ -193,16 +217,24 @@ function reduce(info, { width, signed }) {
     }
     return visit(info.ast).node;
 }
-export function expressionSimplify(expression, options, maxCases, solver) {
+export function expressionSimplify(expression, options, maxCases, solver, syntax) {
     const base = { kind: "expression_simplify", ...options };
     let info;
+    let input;
     try {
+        if (syntax === "c_uint32") {
+            if (options.signed || options.width !== 32)
+                throw new NumericError("INVALID_ARGUMENTS", "c_uint32 requires width 32 and signed false");
+            input = unsignedReturn(expression);
+            expression = input.expression;
+        }
         info = inspect(expression, options);
     }
     catch (error) {
         return { ...base, ...unsupported(error) };
     }
     const facts = { ...base, before: summary(info), variables: info.names,
+        ...(input ? { syntax, functionName: input.functionName, parameters: input.parameters } : {}),
         ...(info.warnings.length ? { warnings: info.warnings } : {}) };
     const budget = Math.min(maxCases, Math.floor(1_000_000 / (2 * info.nodes)));
     let checked = 0, exhausted = false;
@@ -267,7 +299,7 @@ export function expressionSimplify(expression, options, maxCases, solver) {
                 exhausted = true;
                 return;
             }
-            const proof = expressionEquivalence(text, form, options, budget - checked);
+            const proof = compareWords(text, form, options, budget - checked, false);
             if (!("checked" in proof))
                 return;
             checked += proof.checked;
@@ -336,25 +368,42 @@ export function expressionSimplify(expression, options, maxCases, solver) {
             return first;
         return { ...attempt(next, parsed), method: "subexpressions" };
     }
-    let { best, after, method } = optimize(expression, info);
-    if (solver === "z3" && best === expression && deferred) {
-        const proof = proveWithZ3(info.ast, deferred.result.ast, info.names, options);
-        if (proof.verified) {
-            best = deferred.text;
-            after = deferred.result;
-            method = "z3";
-        }
-        else if (proof.status === "unknown") {
-            return { ...facts, ...proof, changed: false, expression, method: "z3", checked };
+    let start = info, source = expression;
+    const reducedRoot = !options.signed && info.shape === "general" && info.nodes > 5 ? reduce(info, options) : undefined;
+    if (reducedRoot && (reducedRoot.type === "binary" || reducedRoot.type === "unary")) {
+        const algebra = normalizeWord(reducedRoot, options.width, budget);
+        checked += algebra.checked;
+        exhausted ||= algebra.limited;
+        const reduced = show(algebra.ast);
+        const parsed = generated(reduced);
+        if (parsed && parsed.nodes < info.nodes) {
+            start = parsed;
+            source = reduced;
         }
     }
-    else if (solver === "z3" && best !== expression) {
-        const proof = proveWithZ3(info.ast, after.ast, info.names, options);
-        if (!proof.verified)
-            return { ...facts, ...proof, changed: false, expression, rejectedExpression: best, method: "z3", checked };
+    let { best, after, method } = optimize(source, start);
+    if (start !== info && method === "unchanged")
+        method = "word_algebra";
+    let verificationMethod;
+    const candidate = best === expression ? deferred?.text : best;
+    if (solver && candidate !== undefined) {
+        const proof = expressionEquivalence(expression, candidate, options, maxCases, solver);
+        verificationMethod = "method" in proof ? proof.method : solver;
+        if (proof.verified && best === expression && deferred) {
+            best = deferred.text;
+            after = deferred.result;
+            method = verificationMethod;
+        }
+        else if (!proof.verified && (best !== expression || proof.status !== "counterexample")) {
+            return { ...facts, changed: false, expression, method: verificationMethod, checked, verified: false,
+                rejectedExpression: candidate, status: proof.status, equivalent: proof.equivalent,
+                ...("reason" in proof ? { reason: proof.reason } : {}),
+                ...("counterexample" in proof ? { counterexample: proof.counterexample } : {}) };
+        }
     }
     const changed = best !== expression;
     return { ...facts, status: changed ? "verified" : "unchanged", expression: best, changed,
-        ...(solver && changed ? { verification: solver } : {}),
+        eliminatedVariables: info.names.filter(name => !after.names.includes(name)),
+        ...(solver && changed ? { verification: solver, verificationMethod } : {}),
         verified: changed, method, checked, after: summary(after), budgetExhausted: exhausted || checked >= budget && !changed };
 }

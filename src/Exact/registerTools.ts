@@ -42,15 +42,16 @@ function registerSymbolicTools(add: ToolAdder) {
         signed: signedness(),
         overflow: z.literal("wrap").describe("Compare final word values under modular arithmetic, excluding intermediate flags"),
         maxCases: z.int().min(1).max(65536).optional().describe("Built-in assignment budget, default 16384. A separate node budget may lower it"),
-        solver: z.literal("z3").optional().describe("Use local Z3 for equivalence or one final simplification check. Requires BITMATH_Z3_PATH on the server")
+        solver: z.enum(["native", "bdd", "z3"]).optional().describe("native: built-in proofs with decision diagram fallback. bdd: independent bit-level check only. z3: external BITMATH_Z3_PATH. On simplify, require a final check.")
     };
     const formula = () => z.string().min(1).max(4096).describe("Integer literals, names, parentheses, + - * & | ^ ~ and << >> >>> with literal counts");
     add("expression_equivalence", "Prove fixed-width equality, return a concrete counterexample or report unknown. Never treats an incomplete search as proof.", {
         ...options, left: formula(), right: formula()
     }, ({ left, right, maxCases = 16384, solver, ...word }) => expressionEquivalence(left, right, word, maxCases, solver));
-    add("expression_simplify", "Simplify fixed-width expressions using identities, semi-linear reconstruction and repeated subexpressions. Unchanged does not imply minimality.", {
-        ...options, expression: formula()
-    }, ({ expression, maxCases = 16384, solver, ...word }) => expressionSimplify(expression, word, maxCases, solver));
+    add("expression_simplify", "Simplify word expressions with masked sums, repeated subexpressions and unsigned polynomial reductions. Unchanged does not imply minimality.", {
+        ...options, expression: formula(),
+        syntax: z.literal("c_uint32").optional().describe("For one uint32_t function with uint32_t parameters and one return. Pass source text, not a path. Omit for formulas.")
+    }, ({ expression, maxCases = 16384, solver, syntax, ...word }) => expressionSimplify(expression, word, maxCases, solver, syntax));
 }
 
 function registerIntegerTools(add: ToolAdder) {

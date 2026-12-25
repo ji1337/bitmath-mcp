@@ -372,7 +372,7 @@ The compact response contains `"values": ["0x20","0x28","0x30","0x38"]`. Ranges 
 
 </details>
 
-### Check fixed-width identities (opt-in, v0.9.0 checkout)
+### Check fixed-width identities (opt-in, v0.10.0 checkout)
 
 Use the [local checkout](#quick-start) and set `MATH_MCP_TOOLSETS=default,symbolic` for the server. The npm examples above pin an earlier version. These tools compare final integer words under explicit wrapping arithmetic. They do not compare intermediate overflows, CPU flags or C undefined behavior.
 
@@ -385,7 +385,7 @@ Call `expression_equivalence` with two expressions. Every variable ranges over a
 }
 ```
 
-This identity is verified in 97 assignments. For sums of independent bitwise contributions with constant coefficients, checking zero and each bit position separately covers the full domain, including position-dependent masks. General expressions such as `x & (x - 1)` require exhaustive comparison unless the syntax trees match. At 8 bits, comparing that expression with `0` gives `unknown` with `maxCases: 3` and a counterexample at `x = 3` with `maxCases: 4`.
+This identity is verified in 97 assignments. For sums of independent bitwise contributions with constant coefficients, checking zero and each bit position separately covers the full domain, including position-dependent masks. Unsigned expressions can also be verified by reducing their difference modulo the word size. If these methods do not apply, the default check enumerates assignments. At 8 bits, comparing `x & (x - 1)` with `0` gives `unknown` with `maxCases: 3` and a counterexample at `x = 3` with `maxCases: 4`.
 
 | Status | Meaning |
 | --- | --- |
@@ -402,7 +402,25 @@ This identity is verified in 97 assignments. For sums of independent bitwise con
 
 Use integer literals, names, parentheses, `+ - * & | ^ ~` and literal shift counts. `>>` uses the declared signedness and `>>>` always shifts logically. Both tools require `width`, `signed` and `overflow: "wrap"`. Built-in checks default to 16,384 assignments, with a maximum of 65,536 and a separate node budget. Reconstruction considers up to 12 variables within that budget. `unchanged` does not imply minimality.
 
-**Optional Z3** · Set the server environment variable `BITMATH_Z3_PATH` to the absolute path of a trusted Z3 executable. Add `"solver": "z3"` to use it for equivalence or one final simplification check. A counterexample must replay locally. An inconclusive solver result leaves the original intact. The solver has a two-second timeout and runs synchronously. The npm package does not bundle Z3.
+**C input** · `expression_simplify` accepts one function as text with `syntax: "c_uint32"`. No compilation or file access is involved. The result is a word expression and lists variables eliminated by the simplification.
+
+```json
+{
+  "syntax": "c_uint32", "width": 32, "signed": false, "overflow": "wrap",
+  "solver": "native",
+  "expression": "uint32_t f(uint32_t x) { return ((x >> 3) << 3) + (x & 7u); }"
+}
+```
+
+This returns `x`. Use only `uint32_t` parameters and one return statement, with 32-bit C integers and literal shift counts below 32. Decimal and hexadecimal literals may have a U suffix. Macros, casts, calls, signed-only arithmetic and local declarations are outside this subset. Symbolic input allows 4,096 characters and 2,048 tokens. The regular evaluator retains its 256-token limit.
+
+**Verification** · On `expression_equivalence`, choose a proof method with `solver`. On `expression_simplify`, specifying a solver requires a final check before returning a changed formula. The original is retained on an inconclusive result.
+
+| Solver | Behavior |
+| --- | --- |
+| `native` | Built-in algebra, bit-position or exhaustive checks, followed by a decision diagram if still undecided. No external process. |
+| `bdd` | Independently compare output bits using reduced ordered binary decision diagrams. Replay differing inputs locally. The graph is limited to 60,000 nodes, 500,000 gate calls and recursion depth 384. Large products can exhaust these limits and return `unknown`. |
+| `z3` | Optional external check. Set `BITMATH_Z3_PATH` to the absolute path of a trusted Z3 executable. Runs synchronously with a two-second solver timeout. |
 
 The independent TypeScript implementation draws on [GAMBA](https://doi.org/10.1109/EuroSPW59978.2023.00053) for subexpression substitution and [Skees (2024)](https://arxiv.org/abs/2406.10016) for position-dependent masks.
 

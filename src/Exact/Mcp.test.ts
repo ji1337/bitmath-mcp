@@ -280,6 +280,38 @@ describe("MCP exact tools", () => {
         }
     });
 
+    it("accepts long single-return uint32_t functions only in the explicit C subset", async () => {
+        const client = await connectedClient("symbolic");
+        const name = "expression_simplify";
+        const options = { width: 32, signed: false, overflow: "wrap", syntax: "c_uint32" };
+        const call = async (expression: string) => (await client.callTool({ name, arguments: { ...options, expression } })).structuredContent;
+        const fn = (body: string) => `#include <stdint.h>\nstatic inline uint32_t combine(uint32_t a, uint32_t b) { return ${body}; }`;
+        const zeros = Array(24).fill("((b & 0x7u) - (b & 7U))").join(" + ");
+        expect(await call(fn(`a + /* zero terms */ ${zeros}`))).toMatchObject({
+            functionName: "combine", parameters: ["a","b"], status: "verified", expression: "a", eliminatedVariables: ["b"]
+        });
+        expect(await call(fn("a + b - 2u*(a & b)"))).toMatchObject({ verified: true, expression: "a ^ b" });
+        for (const bad of ["a >> 32", "a++", "a; return b", "a + other", "a + 010", "a + (1 << 31)", "foo(a)", "a + 4294967296U"]) {
+            expect(await call(fn(bad)), bad).toMatchObject({ status: "unsupported", verified: false });
+        }
+        expect(await errorOf(client, name, { ...options, width: 64, expression: fn("a") })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+    });
+
+    it("runs the native proof path through MCP without any external solver", async () => {
+        const client = await connectedClient("symbolic");
+        const word = { width: 32, signed: false, overflow: "wrap", solver: "native" };
+        const result = await client.callTool({ name: "expression_simplify", arguments: {
+            ...word, syntax: "c_uint32", expression: "uint32_t f(uint32_t x) { return ((x >> 3) << 3) + (x & 7u); }"
+        } });
+        expect(result.structuredContent).toMatchObject({ expression: "x", changed: true, verified: true,
+            verification: "native", verificationMethod: "word_algebra" });
+        const witness = await client.callTool({ name: "expression_equivalence", arguments: {
+            ...word, left: "(x >> 31) & 1", right: "0", maxCases: 1
+        } });
+        expect(witness.structuredContent).toMatchObject({ method: "bdd", status: "counterexample",
+            counterexample: { variables: { x: "2147483648" } } });
+    });
+
     it("selects toolsets and keeps every parameter schema inline", async () => {
         const all = (await (await connectedClient("all")).listTools()).tools;
         const names = all.map((tool) => tool.name);

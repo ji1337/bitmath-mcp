@@ -1,0 +1,160 @@
+import { evaluateWord, show } from "./Expression.js";
+import { formatBits, parseInteger, rawBits } from "./Numeric.js";
+const limit = Symbol("decision diagram budget");
+// Reduced ordered binary decision diagrams. Each call owns its unique table:
+// two bit functions have equal roots iff they agree on every assignment.
+class Diagram {
+    nodes = [];
+    unique = new Map();
+    memo = new Map();
+    remaining = 500_000;
+    branch(rank, low, high) {
+        if (low === high)
+            return low;
+        const key = `${rank}:${low}:${high}`;
+        const known = this.unique.get(key);
+        if (known !== undefined)
+            return known;
+        if (this.nodes.length >= 60_000)
+            throw limit;
+        // IDs 0 and 1 are the terminal values.
+        const id = this.nodes.push({ rank, low, high }) + 1;
+        this.unique.set(key, id);
+        return id;
+    }
+    gate(op, a, b, depth = 0) {
+        if (--this.remaining < 0 || depth > 384)
+            throw limit;
+        if (a > b)
+            [a, b] = [b, a];
+        if (a === b)
+            return op === "^" ? 0 : a;
+        if (a === 0)
+            return op === "&" ? 0 : b;
+        if (a === 1 && op !== "^")
+            return op === "|" ? 1 : b;
+        const key = `${a}${op}${b}`;
+        const known = this.memo.get(key);
+        if (known !== undefined)
+            return known;
+        const x = this.nodes[a - 2], y = this.nodes[b - 2];
+        const rank = Math.min(x?.rank ?? Infinity, y.rank);
+        const low = this.gate(op, x?.rank === rank ? x.low : a, y.rank === rank ? y.low : b, depth + 1);
+        const high = this.gate(op, x?.rank === rank ? x.high : a, y.rank === rank ? y.high : b, depth + 1);
+        const result = this.branch(rank, low, high);
+        this.memo.set(key, result);
+        return result;
+    }
+}
+// Lower the parsed operators independently of the algebraic simplifier.
+// Each word is stored least-significant bit first. Variable order interleaves
+// operands at each position, starting with the most significant position.
+export function proveWithDiagram(left, right, names, { width, signed }) {
+    const diagram = new Diagram(), memo = new Map();
+    const bits = (f) => Array.from({ length: width }, (_, i) => f(i));
+    const gate = (op, a, b) => diagram.gate(op, a, b);
+    function add(x, y, carry = 0) {
+        return bits(i => {
+            const p = gate("^", x[i], y[i]);
+            const sum = gate("^", p, carry);
+            carry = gate("|", gate("&", x[i], y[i]), gate("&", p, carry));
+            return sum;
+        });
+    }
+    const invert = (x) => x.map(b => gate("^", 1, b));
+    function emit(node) {
+        const key = show(node);
+        const hit = memo.get(key);
+        if (hit)
+            return hit;
+        const word = lower(node);
+        memo.set(key, word);
+        return word;
+    }
+    function lower(node) {
+        if (node.type === "literal") {
+            const n = parseInteger(node.text);
+            return bits(i => Number((n >> BigInt(i)) & 1n));
+        }
+        if (node.type === "variable") {
+            const index = names.indexOf(node.text);
+            return bits(i => diagram.branch((width - 1 - i) * names.length + index, 0, 1));
+        }
+        if (node.type === "unary") {
+            const x = emit(node.child);
+            if (node.op === "+")
+                return x;
+            if (node.op === "~")
+                return invert(x);
+            if (node.op === "-")
+                return add(invert(x), bits(() => 0), 1);
+        }
+        if (node.type !== "binary")
+            throw limit;
+        const x = emit(node.left);
+        if (node.op === "<<" || node.op === ">>" || node.op === ">>>") {
+            if (node.right.type !== "literal")
+                throw limit;
+            const count = Number(parseInteger(node.right.text));
+            const fill = signed && node.op === ">>" ? x[width - 1] : 0;
+            return bits(i => node.op === "<<" ? x[i - count] ?? 0 : x[i + count] ?? fill);
+        }
+        const y = emit(node.right);
+        const op = node.op;
+        if (op === "&" || op === "|" || op === "^")
+            return bits(i => gate(op, x[i], y[i]));
+        if (op === "+")
+            return add(x, y);
+        if (op === "-")
+            return add(x, invert(y), 1);
+        if (op === "*") {
+            let product = bits(() => 0);
+            for (let j = 0; j < width; j++) {
+                if (!y[j])
+                    continue;
+                product = add(product, bits(i => i < j ? 0 : gate("&", x[i - j], y[j])));
+            }
+            return product;
+        }
+        throw limit;
+    }
+    const unknown = (reason) => ({ equivalent: null, status: "unknown", verified: false, reason,
+        decisionNodes: diagram.nodes.length });
+    try {
+        const a = emit(left), b = emit(right);
+        const bit = a.findIndex((id, i) => id !== b[i]);
+        const decisionNodes = diagram.nodes.length;
+        if (bit < 0)
+            return { status: "verified", verified: true, equivalent: true, decisionNodes };
+        // Walk unequal cofactors to distinct terminals. Unvisited bits can be zero.
+        const values = names.map(() => 0n);
+        let p = a[bit], q = b[bit];
+        while (p >= 2 || q >= 2) {
+            const x = diagram.nodes[p - 2], y = diagram.nodes[q - 2];
+            const rank = Math.min(x?.rank ?? Infinity, y?.rank ?? Infinity);
+            const lowX = x?.rank === rank ? x.low : p, lowY = y?.rank === rank ? y.low : q;
+            if (lowX !== lowY) {
+                p = lowX;
+                q = lowY;
+            }
+            else {
+                values[rank % names.length] |= 1n << BigInt(width - 1 - Math.floor(rank / names.length));
+                p = x?.rank === rank ? x.high : p;
+                q = y?.rank === rank ? y.high : q;
+            }
+        }
+        const variables = Object.fromEntries(names.map((name, i) => [name, String(signed ? BigInt.asIntN(width, values[i]) : values[i])]));
+        const x = evaluateWord(left, width, signed, variables).value;
+        const y = evaluateWord(right, width, signed, variables).value;
+        if (x === y)
+            return unknown("Counterexample did not reproduce");
+        const word = (n) => ({ decimal: String(n), ...formatBits(rawBits(n, width), width) });
+        return { status: "counterexample", verified: false, equivalent: false, decisionNodes,
+            counterexample: { variables, left: word(x), right: word(y) } };
+    }
+    catch (error) {
+        if (error !== limit)
+            throw error;
+        return unknown("Decision diagram budget exhausted");
+    }
+}

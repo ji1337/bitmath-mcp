@@ -36,7 +36,7 @@ const NUMBER_FUNCTIONS: Record<string, (...args: number[]) => number> = {
     round_away: value => value < 0 ? -Math.round(-value) : Math.round(value)
 };
 
-function lex(expression: string): Token[] {
+function lex(expression: string, maxTokens = 256): Token[] {
     if (expression.length > 4096) throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression is too long");
     const tokens: Token[] = [];
     for (let i = 0; i < expression.length;) {
@@ -48,7 +48,7 @@ function lex(expression: string): Token[] {
         const match = number ?? name ?? op;
         if (!match) throw new NumericError("INVALID_EXPRESSION", `Unexpected character at offset ${i}`, { position: i, token: expression[i] });
         tokens.push({ type: number ? "number" : name ? "name" : "op", text: match[0], offset: i });
-        if (tokens.length > 256) throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression has too many tokens");
+        if (tokens.length > maxTokens) throw new NumericError("EXPRESSION_TOO_COMPLEX", `Expression exceeds ${maxTokens} tokens`);
         i += match[0].length;
     }
     tokens.push({ type: "end", text: "", offset: expression.length });
@@ -528,8 +528,8 @@ function evaluateAst(ast: Ast, options: ExpressionOptions, bindings?: ReadonlyMa
     return { value, evaluator };
 }
 
-export function parseExpression(expression: string) {
-    return new Parser(lex(expression)).parse();
+export function parseExpression(expression: string, maxTokens = 256) {
+    return new Parser(lex(expression, maxTokens)).parse();
 }
 
 // The symbolic tools use the same literal, signed mask and wrap semantics as evaluate.
