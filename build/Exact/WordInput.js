@@ -28,7 +28,7 @@ export function unsignedReturn(source, width = 32) {
     // A repeated literal can appear both with and without U. Track the suffix
     // by occurrence instead of assigning a type to all equal-valued operands.
     const tokens = [...text.matchAll(/\b(?:0[xX][a-fA-F0-9]+|[0-9]+)[uU]?\b/g)];
-    let index = 0;
+    let index = 0, negatedLiteral = false;
     function check(node) {
         if (node.type === "variable") {
             if (!parameters.has(node.text))
@@ -55,6 +55,8 @@ export function unsignedReturn(source, width = 32) {
         if (node.type === "unary") {
             if (!check(node.child) || !["+", "-", "~"].includes(node.op))
                 return fail("Expected unsigned unary arithmetic");
+            if (node.op === "-" && node.child.type === "literal")
+                negatedLiteral = true;
             return true;
         }
         const left = check(node.left), right = check(node.right);
@@ -67,8 +69,23 @@ export function unsignedReturn(source, width = 32) {
             return fail("Signed constant arithmetic is outside the uint32_t subset");
         return true;
     }
-    check(parseWordExpression(expression));
-    return { expression, functionName, parameters: [...parameters] };
+    const parsed = parseWordExpression(expression);
+    check(parsed);
+    // C negates an unsigned literal in its own width. The expression
+    // evaluator instead treats a leading minus as part of a signed literal.
+    function foldNegation(n) {
+        if (n.type === "unary") {
+            const child = foldNegation(n.child);
+            if (n.op === "-" && child.type === "literal")
+                return literal(BigInt.asUintN(32, -parseInteger(child.text)));
+            return { ...n, child };
+        }
+        if (n.type === "binary")
+            return binary(n.op, foldNegation(n.left), foldNegation(n.right));
+        return n;
+    }
+    const lowered = negatedLiteral ? show(foldNegation(parsed)) : expression;
+    return { expression: lowered, functionName, parameters: [...parameters] };
 }
 const literal = (n) => ({ type: "literal", text: n < 256n ? String(n) : "0x" + n.toString(16) });
 const binary = (op, left, right) => ({ type: "binary", op, left, right });
@@ -123,6 +140,9 @@ function lower64(root, parameters) {
                 return v;
             if (n.op !== "~" && (n.op !== "-" || (v.signed && n.child.type !== "literal")))
                 return fail("Unsupported or potentially overflowing signed unary operation");
+            if (n.op === "-" && v.node.type === "literal") {
+                return { node: literal(BigInt.asUintN(v.width, -parseInteger(v.node.text))), width: v.width, signed: v.signed };
+            }
             return { node: { ...n, child: v.node }, width: v.width, signed: v.signed };
         }
         const x = visit(n.left), y = visit(n.right);

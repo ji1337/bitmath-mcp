@@ -31,7 +31,7 @@
 npx -y bitmath-mcp
 ```
 
-服务启动后会等待标准输入中的 MCP 消息。日常使用时，由客户端按下面的配置自动启动即可。示例固定使用 `0.7.0`，升级时请更新版本号。
+服务启动后会等待标准输入中的 MCP 消息。日常使用时，由客户端按下面的配置自动启动即可。示例固定使用 `0.10.0`，升级时请更新版本号。
 
 ### Codex
 
@@ -40,7 +40,7 @@ npx -y bitmath-mcp
 ```toml
 [mcp_servers.bitmath-mcp]
 command = "npx"
-args = ["-y", "bitmath-mcp@0.7.0"]
+args = ["-y", "bitmath-mcp@0.10.0"]
 startup_timeout_sec = 60
 # env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
@@ -55,7 +55,7 @@ startup_timeout_sec = 60
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "bitmath-mcp@0.7.0"]
+      "args": ["-y", "bitmath-mcp@0.10.0"]
     }
   }
 }
@@ -232,9 +232,9 @@ npm ci
 
 `evaluate` 沿用 `"format": "compact"`。只有 `fixed_width_integer` 使用 `signed` 和算术溢出策略。给 `bigint` 传位宽只影响位函数，不会限制算术结果。批量验证请比较实际计算字段，不能用 `ok` 或 `inputValidation` 代替。
 
-### 定宽表达式等价性与化简（v0.10.0 本地版）
+### 定宽表达式等价性与化简（按需启用）
 
-按上面的本地安装方式启动，并为服务设置环境变量 `MATH_MCP_TOOLSETS=default,symbolic`。前面的 npm 示例仍固定在较早版本。工具比较的是指定位宽下回绕运算的最终数值，不比较中间溢出、CPU 标志位或 C 语言未定义行为。
+为服务设置环境变量 `MATH_MCP_TOOLSETS=default,symbolic` 并重新连接。使用 npm 时可直接运行 `npx -y bitmath-mcp@0.10.0`。工具比较的是指定位宽下回绕运算的最终数值，不比较中间溢出、CPU 标志位或 C 语言未定义行为。
 
 `expression_equivalence` 对两个表达式进行检查，所有变量都取声明类型的完整范围。
 

@@ -39,7 +39,7 @@ Install [Node.js LTS](https://nodejs.org/) with npm. Run the latest version from
 npx -y bitmath-mcp
 ```
 
-The server waits for MCP messages on **stdio**. For normal use, let your client start it with one of the configurations below. The first launch downloads the package and dependencies. The examples pin `0.7.0` so you can choose when to upgrade.
+The server waits for MCP messages on **stdio**. For normal use, let your client start it with one of the configurations below. The first launch downloads the package and dependencies. The examples pin `0.10.0` so you can choose when to upgrade.
 
 ### Codex
 
@@ -48,7 +48,7 @@ Add this table to [`~/.codex/config.toml`](https://developers.openai.com/codex/m
 ```toml
 [mcp_servers.bitmath-mcp]
 command = "npx"
-args = ["-y", "bitmath-mcp@0.7.0"]
+args = ["-y", "bitmath-mcp@0.10.0"]
 startup_timeout_sec = 60
 # env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
@@ -63,7 +63,7 @@ startup_timeout_sec = 60
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "bitmath-mcp@0.7.0"]
+      "args": ["-y", "bitmath-mcp@0.10.0"]
     }
   }
 }
@@ -79,7 +79,7 @@ startup_timeout_sec = 60
   "mcp": {
     "bitmath-mcp": {
       "type": "local",
-      "command": ["npx", "-y", "bitmath-mcp@0.7.0"]
+      "command": ["npx", "-y", "bitmath-mcp@0.10.0"]
     }
   }
 }
@@ -372,9 +372,9 @@ The compact response contains `"values": ["0x20","0x28","0x30","0x38"]`. Ranges 
 
 </details>
 
-### Check fixed-width identities (opt-in, v0.10.0 checkout)
+### Check fixed-width identities (opt-in)
 
-Use the [local checkout](#quick-start) and set `MATH_MCP_TOOLSETS=default,symbolic` for the server. The npm examples above pin an earlier version. These tools compare final integer words under explicit wrapping arithmetic. They do not compare intermediate overflows, CPU flags or C undefined behavior.
+Set `MATH_MCP_TOOLSETS=default,symbolic` on the server and reconnect. With npm, use `npx -y bitmath-mcp@0.10.0`. These tools compare final integer words under explicit wrapping arithmetic. They do not compare intermediate overflows, CPU flags or C undefined behavior.
 
 Call `expression_equivalence` with two expressions. Every variable ranges over all values of the declared type.
 

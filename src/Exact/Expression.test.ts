@@ -39,6 +39,18 @@ describe("word expression proofs", () => {
         }
     });
 
+    it("negates C literals before widening and keeps ordinary word inputs strict", () => {
+        for (const [expr, expected] of [["-1ULL", 0xffffffffffffffffn], ["(uint64_t)-1", 0xffffffffffffffffn],
+            ["(uint64_t)-1U", 0xffffffffn], ["(uint64_t)(int32_t)-1", 0xffffffffffffffffn],
+            ["-(uint32_t)2", 0xfffffffen]] as const) {
+            const code = unsignedReturn(`uint64_t f(void) { return ${expr}; }`, 64);
+            expect(evaluateWord(parseWordExpression(code.expression), 64, false, {}).value).toBe(expected);
+        }
+        const mask = unsignedReturn("uint32_t f(uint32_t x) { return x & - ( 1U ); }");
+        expect(evaluateWord(parseWordExpression(mask.expression), 32, false, {x:"42"}).value).toBe(42n);
+        expect(() => evaluateWord(parseWordExpression("-1"), 32, false, {})).toThrow();
+    });
+
     it("moves only exact multiples of a logical shift into a mask", () => {
         const options = { signed: false, width: 64, overflow: "wrap" } as const;
         const check = (a: string, b: string) => expressionEquivalence(a, b, options, 128, "native");
