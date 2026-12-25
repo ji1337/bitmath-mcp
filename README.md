@@ -190,6 +190,48 @@ Call `field_extent` with byte offsets and sizes. Setting `validate` to `true` re
 
 The offset meets the alignment requirement, but the field ends at exclusive offset 10 in an 8-byte structure. The result reports `ok: true`, `valid: false` and a failed `bounds` check.
 
+### Reconstruct a structure from observations
+
+The following tools are available in the v0.6.0 checkout. For `struct_layout`, give each field a name and a byte size. Supply its observed offset or an explicit alignment for placing it after all preceding fields.
+
+```json
+{
+  "structureAlignment": 4,
+  "fields": [
+    { "name": "tag", "offset": 0, "size": 1 },
+    { "name": "value", "size": 4, "alignment": 4 },
+    { "name": "tail", "offset": 8, "size": 1 }
+  ]
+}
+```
+
+The inferred offset is 4. The last field ends at 9, and the aligned minimum size is 12. The two three-byte gaps may contain unobserved fields. No field type, ABI or padding is assumed. Supply `structureSize` to check bounds. Overlaps fail validation unless `allowOverlap` is true, in which case they are still listed.
+
+### Inspect floating-point data
+
+`float_scan` reads up to 256 consecutive words in memory order. It counts every class and lists special values by index and byte offset. Set `includeNormal: true` to list every word.
+
+```json
+{ "format": "f32", "endianness": "little", "bytes": "00 00 80 3f 00 00 00 80 2a 00 c0 ff" }
+```
+
+This gives a normal value, negative zero and a quiet NaN. The NaN retains its sign and raw bits `0xffc0002a`. Its payload `0x00002a` excludes the quiet bit. For a single word use `float_decode`, which also reports `payloadWidth` and `nanKind` for NaNs.
+
+### Cross-check tool results
+
+`validate_batch` runs up to 32 checks using enabled tools. Here an independent float reading must agree with a memory dump.
+
+```json
+{
+  "items": [
+    { "tool": "bytes_to_int", "args": { "bytes": "2a 00 c0 ff", "signed": false, "endianness": "little" }, "expected": { "width": 32 } },
+    { "tool": "float_decode", "args": { "format": "f32", "bits": "0xffc0002a" }, "expected": { "nanKind": "quiet", "bits.hexadecimal": { "item": 0, "path": "bits.hexadecimal" } } }
+  ]
+}
+```
+
+Each item must return its own `valid` or specify scalar expectations. Comparisons preserve JSON types and can reference earlier passing items by zero-based index. Strict mode applies wherever supported. Check overall `valid`, then inspect `errors`, `mismatches` and individual results. A successful batch call can contain failed checks.
+
 ### Require explicit inputs
 
 Set `strict: true` on the following tools when defaults could change the interpretation. Missing strict-mode inputs produce `MISSING_FACTS` with an `error.missing` list. For example, omitting `endianness` from the first example returns `error.missing = ["endianness"]`.
@@ -310,8 +352,8 @@ The default catalog includes the first five groups. Set `MATH_MCP_TOOLSETS` to a
 
 | Group | Tools |
 | --- | --- |
-| `integer` | `integer_view`, `int_convert`, `bytes_to_int`, `bytes_to_int_array`, `int_to_bytes`, `byte_transform`, `byte_checksum`, `constant_division`, `bigint_calculate`, `fixed_width_calculate`, `fixed_width_convert`, `fixed_width_shift`, `bitvector_calculate`, `bitvector_mask`, `float_encode`, `float_decode` |
-| `address` | `rva_va`, `file_rva`, `relative_target`, `indexed_address`, `align_address`, `field_extent`, `pointer_convert` |
+| `integer` | `integer_view`, `int_convert`, `bytes_to_int`, `bytes_to_int_array`, `int_to_bytes`, `byte_transform`, `byte_checksum`, `constant_division`, `bigint_calculate`, `fixed_width_calculate`, `fixed_width_convert`, `fixed_width_shift`, `bitvector_calculate`, `bitvector_mask`, `float_encode`, `float_decode`, `float_scan`, `validate_batch` |
+| `address` | `rva_va`, `file_rva`, `relative_target`, `indexed_address`, `align_address`, `field_extent`, `struct_layout`, `pointer_convert` |
 | `expression` | `evaluate` |
 | `scalar` | `rational_calculate`, `rational_to_decimal`, `decimal_calculate`, `modular_calculate`, `extended_gcd`, `is_prime`, `factor_bounded`, `euler_phi`, `combinatorial`, `binomial_pmf` |
 | `approximate` | `statistics_calculate`, `complex_calculate`, `vector_calculate`, `matrix_calculate`, `polynomial_roots`, `numerical_root`, `numerical_integrate`, `numerical_differentiate`, `normal_probability` |

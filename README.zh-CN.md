@@ -143,6 +143,48 @@ npm ci
 
 不支持预移位、负除数和只对部分输入成立的优化。匹配失败时返回 `valid: false` 和原因，能找到反例时会列出具体输入及两种结果。使用前请核对指令形式。
 
+### 从观测数据推断结构体布局
+
+以下功能可在 v0.6.0 本地版本中使用。`struct_layout` 接受字段名、字节大小和已知偏移。如果偏移未知，必须提供字段对齐值，工具会在前面所有字段的末尾按此对齐值推断位置。
+
+```json
+{
+  "structureAlignment": 4,
+  "fields": [
+    { "name": "tag", "offset": 0, "size": 1 },
+    { "name": "value", "size": 4, "alignment": 4 },
+    { "name": "tail", "offset": 8, "size": 1 }
+  ]
+}
+```
+
+推断出的 `value` 偏移为 4，最后一个字段的结束偏移为 9，对齐后的最小大小为 12。两段各 3 字节的空隙也可能含有尚未观察到的字段。传入 `structureSize` 可检查越界。默认情况下重叠会导致验证失败，已知是联合体时可设置 `allowOverlap: true`，结果仍会列出重叠的字段。
+
+### 查看浮点特殊值
+
+`float_scan` 一次按内存顺序读取最多 256 个浮点数，统计每种类别的数量，默认只列出特殊值及其下标、字节偏移、符号和原始位。设置 `includeNormal: true` 可列出全部元素。
+
+```json
+{ "format": "f32", "endianness": "little", "bytes": "00 00 80 3f 00 00 00 80 2a 00 c0 ff" }
+```
+
+依次得到正常数、负零和静默 NaN。最后一个值的原始位为 `0xffc0002a`，去掉静默位后的载荷是 `0x00002a`。单个浮点数可用 `float_decode` 查看 NaN 类型、载荷和载荷位宽。载荷的实际含义需要结合数据来源判断。
+
+### 跨工具核对结果
+
+`validate_batch` 一次最多验证 32 项。下例用内存中的字节核对另一处读出的浮点位模式。
+
+```json
+{
+  "items": [
+    { "tool": "bytes_to_int", "args": { "bytes": "2a 00 c0 ff", "signed": false, "endianness": "little" }, "expected": { "width": 32 } },
+    { "tool": "float_decode", "args": { "format": "f32", "bits": "0xffc0002a" }, "expected": { "nanKind": "quiet", "bits.hexadecimal": { "item": 0, "path": "bits.hexadecimal" } } }
+  ]
+}
+```
+
+只调用已启用的工具，支持严格模式的工具会自动开启它。每项必须有自身的 `valid` 或提供 `expected`。比较保留 JSON 类型，引用只能指向前面通过的项，下标从 0 开始。请查看整体 `valid`、出错数 `errors` 和不匹配数 `mismatches`，再逐项核对详情。
+
 ## 一次完成多步计算
 
 使用 `evaluate` 的 `steps` 引用前面的结果。大整数和精确小数用字符串传入，避免客户端提前舍入。

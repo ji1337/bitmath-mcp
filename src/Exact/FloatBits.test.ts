@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { floatDecode, floatEncode } from "./FloatBits.js";
+import { floatDecode, floatEncode, floatScan } from "./FloatBits.js";
 
 const f32 = new Float32Array(1), u32 = new Uint32Array(f32.buffer);
 const f64 = new Float64Array(1), u64 = new BigUint64Array(f64.buffer);
@@ -14,6 +14,27 @@ function exactDecimal(value: number): string {
 }
 
 describe("IEEE 754 bit patterns", () => {
+    it("keeps the quiet bit out of the NaN payload in every format", () => {
+        expect(floatDecode("f16", "0x7e01")).toMatchObject({ nanKind: "quiet", payloadWidth: 9, payload: { hexadecimal: "0x001" } });
+        expect(floatDecode("bf16", "0x7f81")).toMatchObject({ nanKind: "signaling", payloadWidth: 6, payload: { hexadecimal: "0x01" } });
+        expect(floatDecode("f32", "0xffc0002a")).toMatchObject({ sign: 1, quiet: true, payloadWidth: 22, payload: { hexadecimal: "0x00002a" } });
+        expect(floatDecode("f64", "0x7ff8000000000000")).toMatchObject({ nanKind: "quiet", payloadWidth: 51, payload: { hexadecimal: "0x0000000000000" } });
+        expect(floatDecode("f64", "0x7ff0000000000000")).not.toHaveProperty("payload");
+    });
+
+    it("scans special values by memory position without normalizing signed zero or NaN", () => {
+        const bytes = "00 00 80 3f 00 00 00 80 01 00 00 00 00 00 80 7f 2a 00 c0 ff 01 00 80 7f";
+        expect(floatScan("f32", bytes, "little")).toMatchObject({
+            count: 6, counts: { normal: 1, zero: 1, subnormal: 1, infinity: 1, nan: 2 },
+            entries: [{ index: 1, byteOffset: 4, negativeZero: true }, { index: 2, class: "subnormal" },
+                { index: 3, class: "infinity" }, { index: 4, sign: 1, payload: "0x00002a", nanKind: "quiet" },
+                { index: 5, nanKind: "signaling", bits: "0x7f800001" }]
+        });
+        expect(floatScan("f16", "3c 00 00 00", "big", true).entries).toMatchObject([{ decimal: "1" }, { negativeZero: false }]);
+        expect(() => floatScan("f64", "ff", "little")).toThrow("whole number");
+        expect(() => floatScan("f16", "0000".repeat(257), "little")).toThrow("256");
+    });
+
     it("decodes common float constants found in binaries", () => {
         expect(floatDecode("f32", "0x3dcccccd")).toMatchObject({ class: "normal", decimal: "0.1", sign: 0, exponent: -4 });
         expect(floatDecode("f32", "0x3f800000")).toMatchObject({ decimal: "1" });

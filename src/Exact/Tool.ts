@@ -2,6 +2,7 @@ import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, ToolSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z, type ZodRawShape } from "zod";
 import { NumericError } from "./Numeric.js";
+import { registerValidationBatch } from "./ValidationBatch.js";
 
 // Every tool is a pure calculation over its arguments.
 const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -269,7 +270,7 @@ export function toolsetRegistrar(server: Server, enabled: ReadonlySet<Toolset>) 
         if (!handler) return run(() => { throw new NumericError("UNKNOWN_TOOL", `Unknown tool '${params.name}'`); });
         return handler(params.arguments ?? {});
     });
-    return (toolset: Toolset): ToolAdder => (name, description, inputSchema, calculate, text) => {
+    const register = (toolset: Toolset): ToolAdder => (name, description, inputSchema, calculate, text) => {
         if (!enabled.has(toolset)) return;
         // strict() turns misspelled parameter names into errors instead of silently applying defaults.
         const extra = evidenceSchema(name, toolset);
@@ -288,4 +289,10 @@ export function toolsetRegistrar(server: Server, enabled: ReadonlySet<Toolset>) 
                 calculate(operands as Parameters<typeof calculate>[0])) as ReturnType<typeof calculate>;
         }, text));
     };
+    registerValidationBatch(register("integer"), (name, args) => {
+        const handler = handlers.get(name);
+        if (!handler) return undefined;
+        return handler(strictFields[name] ? { ...args, strict: true } : args).structuredContent;
+    });
+    return register;
 }

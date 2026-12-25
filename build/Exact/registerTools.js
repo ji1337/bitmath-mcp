@@ -2,7 +2,8 @@ import { z } from "zod";
 import { bitvectorCalculate, bitvectorMask, fixedWidthCalculate, fixedWidthConvert, fixedWidthShift, integerCalculate } from "./Operations.js";
 import { alignAddress, fieldExtent, fileRva, indexedAddress, pointerConvert, relativeTarget, rvaVa } from "./ReverseEngineering.js";
 import { bytesToInt, bytesToIntArray, integerView, intToBytes, MAX_ARRAY_ELEMENTS } from "./IntegerBytes.js";
-import { floatDecode, floatEncode } from "./FloatBits.js";
+import { floatDecode, floatEncode, floatScan, MAX_FLOAT_ELEMENTS } from "./FloatBits.js";
+import { structLayout } from "./StructLayout.js";
 import { byteChecksum, byteTransform, CHECKSUM_LIMIT, TRANSFORM_LIMIT } from "./ByteOperations.js";
 import { constantDivision } from "./ConstantDivision.js";
 import { isStepName, MAX_STEPS } from "./Expression.js";
@@ -118,10 +119,15 @@ function registerIntegerTools(add) {
         format: floatFormat(),
         value: exactNumber("Decimal text such as '0.1', '-0', '1e-7', 'inf', or 'nan'; JSON numbers use their shortest decimal text")
     }, ({ format, value }) => floatEncode(format, value));
-    add("float_decode", "Decode IEEE 754 bits to class, sign, exponent, fraction, and the shortest round-trip decimal", {
+    add("float_decode", "Decode IEEE 754 bits including signed zero, NaN kind and payload, exponent, fraction and round-trip decimal", {
         format: floatFormat(),
         bits: integer("Raw bit pattern, e.g. '0x3dcccccd'; decode memory bytes with bytes_to_int first")
     }, ({ format, bits }) => floatDecode(format, bits));
+    add("float_scan", `Classify up to ${MAX_FLOAT_ELEMENTS} consecutive IEEE 754 words. Report counts and zero-based positions of zeros, subnormals, infinities and NaNs.`, {
+        format: floatFormat(), bytes: byteString(BYTES, MAX_FLOAT_ELEMENTS * 8),
+        endianness: z.enum(["little", "big"]).describe("Byte order within each floating-point word"),
+        includeNormal: z.boolean().optional().describe("Also list normal values, default false")
+    }, ({ format, bytes, endianness, includeNormal }) => floatScan(format, bytes, endianness, includeNormal));
 }
 function registerAddressTools(add) {
     const valueKind = () => z.enum(["virtual_address", "relative_virtual_address", "file_offset"]).optional()
@@ -163,6 +169,17 @@ function registerAddressTools(add) {
         alignment: integer("Required alignment of the field offset in bytes").optional(),
         validate: z.boolean().optional().describe("Return valid and checks for failed constraints instead of throwing")
     }, ({ offset, size, structureSize, alignment, validate }) => fieldExtent(offset, size, structureSize, alignment, validate));
+    add("struct_layout", "Infer missing offsets from explicit alignments in declaration order. Check bounds and overlaps, report uncovered byte ranges and minimum size. No ABI guesses.", {
+        fields: z.array(z.object({
+            name: z.string().trim().min(1).max(64),
+            size: integer("Positive size in bytes"),
+            offset: integer("Byte offset from the structure start. If omitted, align after all preceding fields").optional(),
+            alignment: integer("Power-of-two byte alignment of this offset. Required if offset is absent").optional()
+        }).strict()).min(1).max(64),
+        structureSize: integer("Known size in bytes for bounds checks").optional(),
+        structureAlignment: integer("Explicit power of two for rounding minimum size and checking structureSize").optional(),
+        allowOverlap: z.boolean().optional().describe("Allow union-like overlap while reporting it. Default false")
+    }, ({ fields, structureSize, structureAlignment, allowOverlap }) => structLayout(fields, structureSize, structureAlignment, allowOverlap));
     add("pointer_convert", "Convert a pointer between 16/32/64-bit widths; narrowing needs truncate", {
         value: integer("Pointer value"),
         sourceWidth: addressWidth("Source width in bits"), targetWidth: addressWidth("Target width in bits"),

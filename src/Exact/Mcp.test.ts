@@ -90,6 +90,78 @@ describe("MCP exact tools", () => {
         expect(result.structuredContent).toMatchObject({ valid: true, divisor: { decimal: "10" }, magicBits: { hexadecimal: args.magicBits } });
     });
 
+    it("infers only explicitly aligned fields and keeps gaps separate from observed bytes", async () => {
+        const client = await connectedClient("address");
+        const name = "struct_layout";
+        const fields = [
+            { name: "tag", offset: 0, size: 1 }, { name: "value", size: 4, alignment: 4 },
+            { name: "tail", offset: "0x8", size: 1 }
+        ];
+        const result = await client.callTool({ name, arguments: { fields, structureAlignment: 4, structureSize: 12 } });
+        expect(result.structuredContent).toMatchObject({
+            valid: true, extent: "9", minimumSize: "12", sizeAligned: true,
+            fields: [{ inferred: false }, { offset: "4", endExclusive: "8", inferred: true }, { offset: "8" }],
+            gaps: [{ offset: "1", size: "3" }, { offset: "9", size: "3" }]
+        });
+        expect(await errorOf(client, name, { fields: [{ name: "x", size: 4 }] })).toMatchObject({ code: "MISSING_FACTS" });
+        expect(await errorOf(client, name, { fields, structureAlignment: 3 })).toMatchObject({ code: "INVALID_ALIGNMENT" });
+        expect(await errorOf(client, name, { fields: [fields[0], fields[0]] })).toMatchObject({ code: "INVALID_FIELD" });
+    });
+
+    it("detects nested overlaps, out-of-order observations and bounds independently", async () => {
+        const client = await connectedClient("address");
+        const name = "struct_layout";
+        const fields = [{ name: "inner", size: 1, offset: 3 }, { name: "outer", size: 8, offset: 0 },
+            { name: "second", size: 2, offset: 6 }];
+        const result = await client.callTool({ name, arguments: { fields } });
+        expect(result.structuredContent).toMatchObject({ valid: false, gaps: [], fields: [
+            { name: "outer", overlaps: ["inner", "second"] }, { overlaps: ["outer"] }, { overlaps: ["outer"] }
+        ] });
+        const union = await client.callTool({ name, arguments: { fields, allowOverlap: true } });
+        expect(union.structuredContent).toMatchObject({ valid: true, extent: "8" });
+        const short = await client.callTool({ name, arguments: { fields, allowOverlap: true, structureSize: 7, structureAlignment: 4 } });
+        expect(short.structuredContent).toMatchObject({ valid: false, sizeAligned: false, fields: [
+            { inBounds: false }, { inBounds: true }, { inBounds: false }
+        ] });
+    });
+
+    it("compares independent tool results without accepting failed or missing references", async () => {
+        const client = await connectedClient();
+        const name = "validate_batch";
+        const args = { bits: "0xffc0002a", format: "f32" };
+        const items = [
+            { tool: "bytes_to_int", args: { bytes: "2a 00 c0 ff", signed: false, endianness: "little" }, expected: { width: 32 } },
+            { tool: "float_decode", args, expected: { "bits.hexadecimal": { item: 0, path: "bits.hexadecimal" }, nanKind: "quiet" } },
+            { tool: "field_extent", args: { size: 4, offset: 6, structureSize: 8, validate: true } },
+            { tool: "float_decode", args, expected: { class: { item: 2, path: "kind" } } },
+            { tool: "bytes_to_int", args: { bytes: "ff", signed: true, strict: false }, expected: { width: 8 } },
+            { tool: "integer_view", args: { bits: "0xff", width: 8, expected: { signed: -1 } } }
+        ];
+        const response = await client.callTool({ name, arguments: { items } });
+        expect(response.structuredContent).toMatchObject({ ok: true, valid: false, passed: 3, errors: 1, mismatches: 2, results: [
+            { valid: true, inputValidation: { strict: true } }, { valid: true },
+            { valid: false, toolValid: false }, { valid: false, checks: [{ invalidReference: true }] },
+            { ok: false, error: { code: "MISSING_FACTS" } }, { valid: true }
+        ] });
+    });
+
+    it("limits batches to enabled tools and requires actual scalar comparisons", async () => {
+        const client = await connectedClient("integer");
+        const name = "validate_batch";
+        const args = { format: "f16", bits: "0x8000" };
+        const items = [
+            { tool: "field_extent", args: {} }, { tool: name, args: {} }, { tool: "float_decode", args },
+            { tool: "float_decode", args, expected: { "bits": "0x8000", "sign": "1", "missing": null } },
+            { tool: "float_scan", args: { format: "f16", bytes: "80 00", endianness: "big" }, expected: { "counts.zero": 1, "entries.0.negativeZero": true } }
+        ];
+        const response = await client.callTool({ name, arguments: { items } });
+        expect(response.structuredContent).toMatchObject({ valid: false, passed: 1, errors: 3, mismatches: 1, results: [
+            { error: { code: "UNKNOWN_TOOL" } }, { error: { code: "UNKNOWN_TOOL" } }, { error: { code: "MISSING_FACTS" } },
+            { checks: [{ missingOrNonScalar: true }, { actual: 1, passed: false }, { missingOrNonScalar: true }] }, { valid: true }
+        ] });
+        expect(await errorOf(client, name, { items: Array(33).fill(items[0]) })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+    });
+
     it("selects toolsets and keeps every parameter schema inline", async () => {
         const all = (await (await connectedClient("all")).listTools()).tools;
         const names = all.map((tool) => tool.name);
@@ -99,7 +171,7 @@ describe("MCP exact tools", () => {
         expect(all.find(tool => tool.name === "complex_calculate")?.inputSchema.properties)
             .toMatchObject({ left: pair, right: pair });
         const address = (await (await connectedClient("address")).listTools()).tools.map((tool) => tool.name);
-        expect(address).toEqual(["rva_va", "relative_target", "indexed_address", "file_rva", "align_address", "field_extent", "pointer_convert"]);
+        expect(address).toEqual(["rva_va", "relative_target", "indexed_address", "file_rva", "align_address", "field_extent", "struct_layout", "pointer_convert"]);
         expect(() => createServer({ toolsets: "integer,bogus" })).toThrow("Unknown toolset bogus");
     });
 

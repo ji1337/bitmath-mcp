@@ -1,4 +1,5 @@
 import { bitLength, formatBits, NumericError, parseInteger, requireInRange } from "./Numeric.js";
+import { bytesToIntArray } from "./IntegerBytes.js";
 const LAYOUTS = {
     f16: { exponentBits: 5, fractionBits: 10 },
     bf16: { exponentBits: 8, fractionBits: 7 },
@@ -69,13 +70,17 @@ function describe(format, negative, field, fraction) {
     const fields = { sign: negative ? 1 : 0, exponentField: Number(field), fraction: `0x${fraction.toString(16)}` };
     if (field === maxField) {
         const nan = fraction !== 0n;
+        const quietBit = 1n << BigInt(fractionBits - 1);
+        const quiet = (fraction & quietBit) !== 0n;
         return { kind: "float", format, class: nan ? "nan" : "infinity", decimal: nan ? "NaN" : `${sign}Infinity`, ...fields, exponent: null,
-            ...(nan ? { quiet: (fraction >> BigInt(fractionBits - 1)) === 1n } : {}), bits: formatBits(bits, total) };
+            ...(nan ? { quiet, nanKind: quiet ? "quiet" : "signaling", payloadWidth: fractionBits - 1,
+                payload: formatBits(fraction & (quietBit - 1n), fractionBits - 1) } : {}), bits: formatBits(bits, total) };
     }
     const exponent = field === 0n ? 1 - bias : Number(field) - bias;
     // Every supported format's values are exactly representable as binary64, so this product is exact.
     const magnitude = Number(field === 0n ? fraction : fraction | (1n << BigInt(fractionBits))) * 2 ** (exponent - fractionBits);
     return { kind: "float", format, class: field === 0n ? (fraction === 0n ? "zero" : "subnormal") : "normal",
+        ...(field === 0n && fraction === 0n ? { negativeZero: negative } : {}),
         decimal: sign + roundTripDecimal(format, magnitude, field, fraction), ...fields, exponent, bits: formatBits(bits, total) };
 }
 // Shortest digits for binary64 (Number#toString); otherwise the fewest toPrecision digits that re-encode to the same bits.
@@ -113,4 +118,26 @@ export function floatDecode(format, bitsText) {
     const bits = requireInRange(parseInteger(bitsText), total, false);
     const field = (bits >> BigInt(fractionBits)) & ((1n << BigInt(exponentBits)) - 1n);
     return { operation: "decode", ...describe(format, bits >> BigInt(total - 1) === 1n, field, bits & ((1n << BigInt(fractionBits)) - 1n)) };
+}
+export const MAX_FLOAT_ELEMENTS = 256;
+export function floatScan(format, bytes, endianness, includeNormal = false) {
+    const { exponentBits, fractionBits } = LAYOUTS[format];
+    const width = 1 + exponentBits + fractionBits;
+    const array = bytesToIntArray(bytes, width, false, endianness);
+    if (array.count > MAX_FLOAT_ELEMENTS)
+        throw new NumericError("TOO_MANY_ELEMENTS", `At most ${MAX_FLOAT_ELEMENTS} floats per call`);
+    const counts = { normal: 0, subnormal: 0, zero: 0, infinity: 0, nan: 0 };
+    const entries = [];
+    for (const [index, word] of array.values.entries()) {
+        const value = floatDecode(format, word.hexadecimal);
+        counts[value.class]++;
+        if (!includeNormal && value.class === "normal")
+            continue;
+        const { bits, sign, decimal, class: classification } = value;
+        entries.push({ index, byteOffset: index * (width / 8), bits: bits.hexadecimal, sign, class: classification, decimal,
+            ...("nanKind" in value && value.payload ? { nanKind: value.nanKind, payload: value.payload.hexadecimal, payloadWidth: value.payloadWidth } : {}),
+            ...("negativeZero" in value && value.class === "zero" ? { negativeZero: value.negativeZero } : {}) });
+    }
+    return { kind: "float_scan", format, width, endianness, count: array.count, counts, includeNormal, entries,
+        ...(array.warnings ? { warnings: array.warnings } : {}) };
 }

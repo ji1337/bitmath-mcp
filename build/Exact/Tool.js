@@ -1,6 +1,7 @@
 import { CallToolRequestSchema, ListToolsRequestSchema, ToolSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { NumericError } from "./Numeric.js";
+import { registerValidationBatch } from "./ValidationBatch.js";
 // Every tool is a pure calculation over its arguments.
 const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 export const TOOLSETS = ["integer", "address", "expression", "scalar", "approximate", "legacy"];
@@ -268,7 +269,7 @@ export function toolsetRegistrar(server, enabled) {
             return run(() => { throw new NumericError("UNKNOWN_TOOL", `Unknown tool '${params.name}'`); });
         return handler(params.arguments ?? {});
     });
-    return (toolset) => (name, description, inputSchema, calculate, text) => {
+    const register = (toolset) => (name, description, inputSchema, calculate, text) => {
         if (!enabled.has(toolset))
             return;
         // strict() turns misspelled parameter names into errors instead of silently applying defaults.
@@ -288,4 +289,11 @@ export function toolsetRegistrar(server, enabled) {
             return evaluateWithEvidence(name, input, parsed, operands => calculate(operands));
         }, text));
     };
+    registerValidationBatch(register("integer"), (name, args) => {
+        const handler = handlers.get(name);
+        if (!handler)
+            return undefined;
+        return handler(strictFields[name] ? { ...args, strict: true } : args).structuredContent;
+    });
+    return register;
 }
