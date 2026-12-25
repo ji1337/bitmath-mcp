@@ -16,6 +16,28 @@ describe("bounded approximate numerical methods", () => {
         expect(() => numericalRoot("x ** 2 + 2", 1, 2)).toThrow("opposite signs");
         expect(() => numericalRoot("process.exit()", 1, 2)).toThrow("Unexpected character");
     });
+    it("accepts a small residual when the bracket reaches binary64 spacing", () => {
+        const log = numericalRoot("log(x / 2000003) + 1e-17", 1, 1e8);
+        expect(log).toMatchObject({ value: 2000003, residual: 1e-17, converged: true });
+        expect(log.bracket[1] - log.bracket[0]).toBeGreaterThan(log.tolerance);
+        const sine = numericalRoot("sin(x)", 942479, 942481);
+        expect(sine.converged).toBe(true);
+        expect(sine.residual).toBeLessThanOrEqual(sine.tolerance);
+    });
+    it("checks the better endpoint and still rejects a large residual between adjacent floats", () => {
+        const lower = 1e6, upper = 1000000.0000000001;
+        expect(numericalRoot("(x - 1000000.0000000001) + 1e-13", lower, upper))
+            .toMatchObject({ value: upper, residual: 1e-13, converged: true });
+        expect(numericalRoot("(x - 1000000.0000000001) * 10 + 4e-10", lower, upper))
+            .toMatchObject({ value: upper, residual: 4e-10, converged: false });
+    });
+    it("distinguishes a root from an underflowed function value", () => {
+        expect(numericalRoot("(x - 0.3) ** 701", 0, 1.2))
+            .toMatchObject({ value: 0.3, converged: true, warnings: [expect.stringContaining("underflow")] });
+        expect(numericalRoot("x ** 701", 0, 1)).toMatchObject({ value: 0, iterations: 0, converged: true });
+        expect(() => numericalRoot("exp(x)", -1000, -900)).toThrow("opposite signs");
+        expect(() => numericalRoot("1e-400 * (x - 0.3)", 0, 1)).toThrow("Intermediate underflow");
+    });
     it("returns approximate integrals and derivatives with error estimates", () => {
         const integral = numericalIntegrate("x ** 2", 0, 1);
         expect(integral.value).toBeCloseTo(1 / 3, 8); expect(integral.converged).toBe(true);

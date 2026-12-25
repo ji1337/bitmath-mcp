@@ -221,7 +221,9 @@ The compact response contains `"values": ["0x20","0x28","0x30","0x38"]`. Ranges 
 
 For determinants, `belowTolerance` flags small pivots while nonzero pivots still contribute to the result. Inversion and solving reject pivots at or below the threshold. Quadratic results omit the discriminant if its original magnitude falls outside binary64 range.
 
-Bisection assumes a continuous function. It stops at a computed zero or requires both the bracket width and absolute residual to meet `tolerance` for convergence. Simpson integration checks a second grid spacing before accepting convergence. Its error estimate can still miss features between sample points.
+Bisection assumes a continuous function. It accepts a zero or requires both the bracket width and absolute residual to meet `tolerance`. When no binary64 midpoint remains, it checks the endpoint with the smaller residual against the same tolerance. Detected underflow to zero preserves the sign for bracketing. Rescale the expression if intermediate underflow makes the sign unreliable.
+
+Simpson integration checks a second grid spacing before accepting convergence. Its error estimate can still miss features between sample points.
 
 Correlation is undefined when either data set is constant. Standard deviation is computed independently of the representable range of the variance. A positive variance too small for binary64 raises `UNDERFLOW`.
 

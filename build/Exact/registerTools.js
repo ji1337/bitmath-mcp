@@ -257,7 +257,7 @@ function registerApproximateTools(add) {
         coefficients: z.array(approximate()).min(2).max(3).describe("Highest-degree coefficient first, e.g. [1, -3, 2]")
     }, ({ coefficients }) => polynomialRoots(coefficients));
     const fx = () => z.string().min(1).max(4096).describe("Number-domain expression in x, e.g. 'x ** 2 - 2'");
-    add("numerical_root", "Bisection on a continuous function with a bracketed sign change. Requires a zero or both residual and bracket width within tolerance", {
+    add("numerical_root", "Bisection for a continuous function. Requires a zero or a small residual with a bracket within tolerance or at binary64 resolution", {
         expression: fx(), lower: approximate(), upper: approximate(),
         tolerance: z.number().finite().positive().default(1e-10), maxIterations: z.number().int().min(1).max(10000).default(100)
     }, ({ expression, lower, upper, tolerance, maxIterations }) => numericalRoot(expression, lower, upper, tolerance, maxIterations));

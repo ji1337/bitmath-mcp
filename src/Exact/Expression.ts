@@ -155,11 +155,23 @@ class Evaluator {
     overflowed = false;
     bitsDiscarded = false;
     informationLoss = false;
+    underflowResult?: Value;
     constructor(private readonly options: ExpressionOptions, private readonly bindings?: ReadonlyMap<string, Value>) {}
+
+    private underflow(result: Value): Value {
+        this.underflowResult = result;
+        this.informationLoss = true;
+        this.warnings.add("A nonzero binary64 input or result underflowed to zero");
+        return result;
+    }
 
     private numberInput(input: string | number, variable?: string): Value {
         const value = Number(input);
         const result = finite(value);
+        if (value === 0 && typeof input === "string" && decimalKey(input) !== "0") {
+            if (this.options.precisionLoss === "error") throw new NumericError("INPUT_PRECISION_LOSS", "Number input underflowed to zero", { variable });
+            return this.underflow(result);
+        }
         if (this.options.precisionLoss === "allow") return result;
         // Text can be compared with the actual integer stored in the double. JSON numbers have already been parsed.
         const converted = Number.isInteger(value) ? BigInt(value).toString() : String(value);
@@ -332,7 +344,9 @@ class Evaluator {
             const a = number(left), b = number(right);
             if (!["+", "-", "*", "/", "%", "**"].includes(op)) throw new NumericError("TYPE_MISMATCH", "Bitwise operators require an exact integer domain");
             if ((op === "/" || op === "%") && b === 0) throw new NumericError("DIVIDE_BY_ZERO", "Divisor must not be zero");
-            return this.record(op, finite(op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "/" ? a / b : op === "%" ? a % b : a ** b));
+            const value = op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "/" ? a / b : op === "%" ? a % b : a ** b;
+            const lost = value === 0 && a !== 0 && (op === "**" || op === "/" || (op === "*" && b !== 0));
+            return this.record(op, lost ? this.underflow(finite(value)) : finite(value));
         }
         if (["+", "-", "*", "/", "%", "**"].includes(op)) {
             if (this.options.domain === "bitvector") throw new NumericError("TYPE_MISMATCH", "Bitvector arithmetic requires an explicit integer interpretation");
@@ -376,7 +390,8 @@ class Evaluator {
             if (name === "round" && operands[0] % 1 === -0.5) {
                 this.warnings.add("round follows JavaScript ties toward positive infinity. Use round_away for C-style ties.");
             }
-            return this.record(name, finite(NUMBER_FUNCTIONS[name](...operands)));
+            const value = NUMBER_FUNCTIONS[name](...operands);
+            return this.record(name, name === "exp" && value === 0 ? this.underflow(finite(value)) : finite(value));
         }
         if (name === "min" || name === "max") {
             if (args[0].type === "fraction" && args[1].type === "fraction") {
@@ -475,7 +490,12 @@ function render(result: Value, evaluator: Evaluator, ast: Ast, options: Expressi
         ...(evaluator.warnings.size ? { warnings: [...evaluator.warnings] } : {})
     };
     if (result.type === "boolean") return { kind: "boolean", exact: domain !== "number", value: result.value, ...details };
-    if (result.type === "number") return { kind: "number", exact: false, precision: "binary64", value: result.value, ...details };
+    if (result.type === "number") {
+        // Only a directly rounded zero retains a reliable sign for bisection.
+        const underflow = evaluator.underflowResult === result ? "result" : "intermediate";
+        return { kind: "number", exact: false, precision: "binary64", value: result.value, ...details,
+            ...(evaluator.underflowResult ? { underflow } : {}) };
+    }
     if (result.type === "fraction") {
         if (domain === "decimal") return { ...formatDecimal(result.value, options.precision, options.rounding), ...details };
         const rational = rationalResult(result.value);

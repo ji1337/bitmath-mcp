@@ -61,29 +61,51 @@ export function numericalRoot(expression: string, lower: number, upper: number, 
     options(tolerance, maxIterations);
     validNumber(lower, "Lower bound"); validNumber(upper, "Upper bound");
     if (lower >= upper) throw new NumericError("INVALID_INTERVAL", "Lower bound must be less than upper bound");
-    const f = realFunction(expression);
-    let a = lower, b = upper, fa = f(a), fb = f(b);
-    if (fa === 0) return { kind: "number", exact: false, precision: "binary64", method: "bisection", value: a, residual: 0, converged: true, iterations: 0, tolerance };
-    if (fb === 0) return { kind: "number", exact: false, precision: "binary64", method: "bisection", value: b, residual: 0, converged: true, iterations: 0, tolerance };
-    if (Math.sign(fa) === Math.sign(fb)) throw new NumericError("NOT_BRACKETED", "Endpoint function values must have opposite signs");
-    const initialResidual = Math.max(Math.abs(fa), Math.abs(fb));
-    let middle = a, fm = fa, iterations = 0;
-    for (; iterations < maxIterations; iterations++) {
-        middle = a < 0 && b > 0 ? (a + b) / 2 : a + (b - a) / 2;
-        fm = f(middle);
-        const residual = Math.abs(fm);
-        const narrow = b - a <= tolerance;
-        const converged = fm === 0 || (narrow && residual <= tolerance);
-        const growing = narrow && residual > initialResidual;
-        if (converged || growing || middle === a || middle === b) {
-            return { kind: "number", exact: false, precision: "binary64", method: "bisection", value: middle,
-                residual, bracket: fm === 0 ? [middle, middle] : [a, b], converged, iterations: iterations + 1, tolerance,
-                ...(!converged && growing ? { warnings: ["Residual grew across a narrow bracket. Check for a discontinuity."] } : {}) };
+    const evaluate = compileExpression(expression, { domain: "number" });
+    const warnings = new Set<string>();
+    function sample(x: number) {
+        const result = evaluate({ x });
+        if (typeof result.value !== "number") throw new NumericError("TYPE_MISMATCH", "Numerical expression must return a number");
+        const y = result.value;
+        let sign = Math.sign(y);
+        if ("underflow" in result && result.underflow) {
+            if (result.underflow === "intermediate") {
+                throw new NumericError("UNDERFLOW", "Intermediate underflow makes the function sign unreliable. Rescale the expression.");
+            }
+            // IEEE 754 preserves the sign of a nonzero value rounded to zero.
+            sign = Object.is(y, -0) ? -1 : 1;
+            warnings.add("Function values underflowed to zero. Bisection retained their signs.");
         }
-        if (Math.sign(fm) === Math.sign(fa)) { a = middle; fa = fm; }
-        else { b = middle; fb = fm; }
+        return { x, sign, residual: Math.abs(y) };
     }
-    return { kind: "number", exact: false, precision: "binary64", method: "bisection", value: validNumber(middle, "Root"), residual: validNumber(Math.abs(fm), "Residual"), bracket: [a, b], converged: false, iterations, tolerance };
+
+    let a = sample(lower), b = sample(upper);
+    function finish(point: ReturnType<typeof sample>, iterations: number, converged: boolean) {
+        const bracket = point.sign === 0 ? [point.x, point.x] : [a.x, b.x];
+        return { kind: "number", exact: false, precision: "binary64", method: "bisection", value: point.x,
+            residual: point.residual, bracket, converged, iterations, tolerance,
+            ...(warnings.size ? { warnings: [...warnings] } : {}) };
+    }
+    if (a.sign === 0) return finish(a, 0, true);
+    if (b.sign === 0) return finish(b, 0, true);
+    if (a.sign === b.sign) throw new NumericError("NOT_BRACKETED", "Endpoint function values must have opposite signs");
+    const initialResidual = Math.max(a.residual, b.residual);
+    for (let iteration = 1; iteration <= maxIterations; iteration++) {
+        const middle = a.x < 0 && b.x > 0 ? (a.x + b.x) / 2 : a.x + (b.x - a.x) / 2;
+        const adjacent = middle === a.x || middle === b.x;
+        const best = a.residual <= b.residual ? a : b;
+        const point = adjacent ? best : sample(middle);
+        const narrow = adjacent || b.x - a.x <= tolerance;
+        if (point.sign === 0 || (narrow && point.residual <= tolerance)) return finish(point, iteration, true);
+        if (narrow && point.residual > initialResidual) {
+            warnings.add("Residual grew across a narrow bracket. Check for a discontinuity.");
+            return finish(point, iteration, false);
+        }
+        if (adjacent) return finish(point, iteration, false);
+        if (point.sign === a.sign) a = point;
+        else b = point;
+    }
+    return finish(a.residual <= b.residual ? a : b, maxIterations, false);
 }
 
 function simpson(f: (x: number) => number, lower: number, upper: number, segments: number) {
