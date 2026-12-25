@@ -1,4 +1,4 @@
-import { NumericError, requireFinite } from "./Numeric.js";
+import { binaryExponent, NumericError, requireFinite, scaleBinary } from "./Numeric.js";
 function finite(value) {
     return requireFinite(value, "Linear-algebra result");
 }
@@ -111,26 +111,33 @@ export function matrixCalculate(operation, leftInput, rightMatrix, rightVector, 
     if (operation === "eigen_2x2")
         return eigen2x2(left);
     if (operation === "determinant") {
-        const work = left.map((row) => [...row]);
         const limit = threshold(left, tolerance);
-        let value = 1;
+        let product = 1, exponent = 0, belowTolerance = false;
         for (let column = 0; column < rows; column++) {
-            const pivot = pivotRow(work, column);
-            if (Math.abs(work[pivot][column]) <= limit)
+            const pivot = pivotRow(left, column);
+            const diagonal = finite(left[pivot][column]);
+            if (diagonal === 0)
                 return { kind: "number", exact: false, precision: "binary64", value: 0, belowTolerance: true, tolerance };
+            belowTolerance ||= Math.abs(diagonal) <= limit;
             if (pivot !== column) {
-                [work[pivot], work[column]] = [work[column], work[pivot]];
-                value = -value;
+                [left[pivot], left[column]] = [left[column], left[pivot]];
+                product = -product;
             }
-            const diagonal = work[column][column];
-            value *= diagonal;
+            // A later pivot can compensate for an extremely small or large one.
+            const power = binaryExponent(diagonal);
+            product *= scaleBinary(diagonal, -power);
+            exponent += power;
             for (let row = column + 1; row < rows; row++) {
-                const factor = work[row][column] / diagonal;
+                const factor = left[row][column] / diagonal;
                 for (let j = column + 1; j < rows; j++)
-                    work[row][j] -= factor * work[column][j];
+                    left[row][j] = finite(left[row][j] - factor * left[column][j]);
             }
         }
-        return { kind: "number", exact: false, precision: "binary64", value: finite(value), belowTolerance: false, tolerance };
+        const value = finite(scaleBinary(product, exponent));
+        if (value === 0)
+            throw new NumericError("UNDERFLOW", "Nonzero pivot product underflows binary64");
+        return { kind: "number", exact: false, precision: "binary64", value, belowTolerance, tolerance,
+            ...(belowTolerance ? { warnings: ["A nonzero pivot is at or below tolerance. The determinant may be sensitive to rounding."] } : {}) };
     }
     if (operation === "inverse") {
         const identity = Array.from({ length: rows }, (_, row) => Array.from({ length: rows }, (_, column) => row === column ? 1 : 0));

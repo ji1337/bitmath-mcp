@@ -24,4 +24,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      # The server ships from the tracked build/ directory, so it must match src/. File modes are ignored.
+      - run: test -z "$(git -c core.fileMode=false status --porcelain -- build)"
       - run: npm test

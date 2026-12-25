@@ -234,9 +234,16 @@ class Evaluator {
         const raw = rawBits(bits, width);
         return { type: "integer", value: domain === "fixed_width_integer" ? interpretBits(raw, width, signed ?? false) : raw };
     }
-    integerInput(value, parameter) {
+    integerInput(value, context, source) {
         const { domain, width, signed } = this.options;
-        if (!parameter && (domain === "fixed_width_integer" || domain === "bitvector")) {
+        if (context === "mask" && domain === "fixed_width_integer" && signed && source && /^0[xXbBoO]/.test(source.trim())) {
+            const interpreted = interpretBits(value, width, true);
+            if (interpreted !== value) {
+                this.warnings.add(`Interpreted ${source.trim()} as the signed ${width}-bit pattern ${interpreted}`);
+            }
+            return { type: "integer", value: interpreted };
+        }
+        if (context !== "parameter" && (domain === "fixed_width_integer" || domain === "bitvector")) {
             requireInRange(value, width, domain === "fixed_width_integer" && !!signed);
         }
         return { type: "integer", value };
@@ -246,7 +253,7 @@ class Evaluator {
         this.informationLoss = true;
         this.warnings.add(`${operation} discarded nonzero bits`);
     }
-    evaluate(node, depth = 0, parameter = false) {
+    evaluate(node, depth = 0, context = "value") {
         if (depth > 64)
             throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
         if (node.type === "literal") {
@@ -260,7 +267,7 @@ class Evaluator {
             }
             if (node.text.includes(".") || (!/^0[xXbBoO]/.test(node.text) && /[eE]/.test(node.text)))
                 throw new NumericError("TYPE_MISMATCH", "Decimal literals require number domain");
-            return this.integerInput(parseInteger(node.text), parameter);
+            return this.integerInput(parseInteger(node.text), context, node.text);
         }
         if (node.type === "variable") {
             const binding = this.bindings?.get(node.text);
@@ -287,14 +294,14 @@ class Evaluator {
                 throw new NumericError("PRECISION_LOSS", `Variable '${node.text}' must be a safe JSON integer or exact integer text`);
             }
             const value = typeof input === "number" ? BigInt(input) : parseInteger(input);
-            return this.integerInput(value, parameter);
+            return this.integerInput(value, context, typeof input === "string" ? input : undefined);
         }
         if (node.type === "unary") {
             // Validate the signed literal as a whole so the minimum signed value remains representable.
             if (node.op === "-" && node.child.type === "literal" && this.options.domain === "fixed_width_integer") {
-                return this.record("-", this.integerInput(-parseInteger(node.child.text), parameter));
+                return this.record("-", this.integerInput(-parseInteger(node.child.text), context));
             }
-            const child = this.evaluate(node.child, depth + 1);
+            const child = this.evaluate(node.child, depth + 1, node.op === "~" ? "mask" : "value");
             if (node.op === "!")
                 return this.record("!", { type: "boolean", value: !boolean(child) });
             if (child.type === "fraction" && (node.op === "+" || node.op === "-")) {
@@ -319,16 +326,18 @@ class Evaluator {
             const args = node.args.map((arg, index) => {
                 const parameter = ["mask", "sext", "zext"].includes(node.name)
                     || (index === 1 && ["rol", "ror", "lshr", "ashr"].includes(node.name));
-                return this.evaluate(arg, depth + 1, parameter);
+                return this.evaluate(arg, depth + 1, parameter ? "parameter" : "value");
             });
             return this.call(node.name, args);
         }
-        const left = this.evaluate(node.left, depth + 1), op = node.op;
+        const op = node.op;
+        const operand = ["&", "|", "^"].includes(op) ? "mask" : "value";
+        const left = this.evaluate(node.left, depth + 1, operand);
         if (op === "&&" && !boolean(left))
             return this.record(op, { type: "boolean", value: false });
         if (op === "||" && boolean(left))
             return this.record(op, { type: "boolean", value: true });
-        const right = this.evaluate(node.right, depth + 1, ["<<", ">>", ">>>"].includes(op));
+        const right = this.evaluate(node.right, depth + 1, ["<<", ">>", ">>>"].includes(op) ? "parameter" : operand);
         if (op === "&&" || op === "||")
             return this.record(op, { type: "boolean", value: op === "&&" ? boolean(left) && boolean(right) : boolean(left) || boolean(right) });
         if (["==", "!=", "<", "<=", ">", ">="].includes(op)) {
@@ -370,7 +379,7 @@ class Evaluator {
                 return this.record(op, this.fit(power(a, b)));
             return this.record(op, this.fit(op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "/" ? a / b : a % b));
         }
-        if (["&", "|", "^"].includes(op)) {
+        if (operand === "mask") {
             const a = this.bits(left), b = this.bits(right);
             return this.record(op, this.fromBits(op === "&" ? a & b : op === "|" ? a | b : a ^ b));
         }

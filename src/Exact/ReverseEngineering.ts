@@ -36,6 +36,10 @@ export function relativeTarget(instructionEndText: string, displacementText: str
     if (displacementKind === "raw_bits" && displacementWidth === undefined) {
         throw new NumericError("INVALID_WIDTH", "Raw displacement bits require displacementWidth");
     }
+    // A prefixed pattern has no inherent signed width, even when it fits the address.
+    if (displacementWidth === undefined && /^\s*\+?0[xXbBoO]/.test(displacementText)) {
+        throw new NumericError("INVALID_WIDTH", "Prefixed displacement is ambiguous without displacementWidth. For encoded bits also set displacementKind=raw_bits");
+    }
     let displacement = input;
     if (displacementWidth !== undefined) {
         displacement = displacementKind === "raw_bits" ? interpretBits(input, displacementWidth, true)

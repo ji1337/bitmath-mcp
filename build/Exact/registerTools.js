@@ -113,7 +113,7 @@ function registerAddressTools(add) {
     }, ({ direction, imageBase, value, addressWidth, valueKind }) => rvaVa(direction, imageBase, value, addressWidth, valueKind));
     add("relative_target", "Branch or RIP-relative target: instruction end address + signed displacement", {
         instructionEnd: integer("Address of the next instruction (instruction address + length)"),
-        displacement: integer("Signed value by default. For a raw pattern supply raw_bits and displacementWidth"),
+        displacement: integer("Signed value by default. Nonnegative prefixed values require displacementWidth. Use raw_bits for encoded patterns"),
         displacementWidth: bitWidth("Width of the encoded displacement, independent of addressWidth").optional(),
         displacementKind: z.enum(["signed_displacement", "raw_bits"]).optional(),
         addressWidth: defaultAddressWidth()
@@ -178,7 +178,7 @@ export function registerExpressionTool(add, name) {
         rounding: roundingMode().removeDefault().optional(),
         precisionLoss: z.enum(["warn", "error", "allow"]).optional().describe("Number input digit loss, default warn"),
         width: bitWidth().optional(),
-        signed: z.boolean().optional().describe("Required for fixed_width_integer"),
+        signed: z.boolean().optional().describe("Required for fixed_width_integer. Direct prefixed operands of &, |, ^ and ~ can use the full bit pattern"),
         overflow: overflowPolicy(),
         trace: z.boolean().default(name === "calculate").describe("Also return the fully parenthesized parse and intermediate values")
     }, evaluateRequest);
@@ -251,13 +251,13 @@ function registerApproximateTools(add) {
     add("matrix_calculate", "Binary64 matrix multiply, transpose, determinant, inverse, Frobenius norm, solve Ax = b, 2x2 eigenpairs", {
         operation: z.enum(["multiply", "transpose", "determinant", "inverse", "norm", "solve", "eigen_2x2"]),
         left: matrix(), rightMatrix: matrix().optional(), rightVector: vector().optional().describe("b for solve"),
-        tolerance: z.number().finite().min(0).lt(1).default(1e-12).describe("Relative pivot tolerance")
+        tolerance: z.number().finite().min(0).lt(1).default(1e-12).describe("Relative pivot threshold. Small nonzero pivots warn for determinant and reject inverse or solve")
     }, ({ operation, left, rightMatrix, rightVector, tolerance }) => matrixCalculate(operation, left, rightMatrix, rightVector, tolerance));
     add("polynomial_roots", "Roots of a linear or quadratic polynomial, including complex roots", {
         coefficients: z.array(approximate()).min(2).max(3).describe("Highest-degree coefficient first, e.g. [1, -3, 2]")
     }, ({ coefficients }) => polynomialRoots(coefficients));
     const fx = () => z.string().min(1).max(4096).describe("Number-domain expression in x, e.g. 'x ** 2 - 2'");
-    add("numerical_root", "Bisection root of f(x) on [lower, upper]; endpoints must bracket a sign change", {
+    add("numerical_root", "Bisection on a continuous function with a bracketed sign change. Convergence requires absolute residual within tolerance", {
         expression: fx(), lower: approximate(), upper: approximate(),
         tolerance: z.number().finite().positive().default(1e-10), maxIterations: z.number().int().min(1).max(10000).default(100)
     }, ({ expression, lower, upper, tolerance, maxIterations }) => numericalRoot(expression, lower, upper, tolerance, maxIterations));
