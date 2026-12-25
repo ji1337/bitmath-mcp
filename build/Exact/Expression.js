@@ -530,7 +530,7 @@ class Evaluator {
     }
 }
 // Fully parenthesized source, so a caller can confirm how precedence was applied.
-function show(node) {
+export function show(node) {
     if (node.type === "literal" || node.type === "variable")
         return node.text;
     if (node.type === "unary")
@@ -606,9 +606,18 @@ function evaluateAst(ast, options, bindings) {
         evaluator.warnings.add(`Intermediate overflow handled with ${options.overflow ?? "error"}`);
     return { value, evaluator };
 }
+export function parseExpression(expression) {
+    return new Parser(lex(expression)).parse();
+}
+// The symbolic tools use the same literal, signed mask and wrap semantics as evaluate.
+export function evaluateWord(node, width, signed, variables, mask = false) {
+    const evaluator = new Evaluator({ domain: "fixed_width_integer", width, signed, overflow: "wrap", variables });
+    const value = integer(evaluator.evaluate(node, 0, mask ? "mask" : "value"));
+    return { value, warnings: evaluator.warnings };
+}
 export function compileExpression(expression, options) {
     validateOptions(options);
-    const ast = new Parser(lex(expression)).parse();
+    const ast = parseExpression(expression);
     return (variables = options.variables) => {
         const { value, evaluator } = evaluateAst(ast, { ...options, variables });
         return render(value, evaluator, ast, options);
@@ -636,7 +645,7 @@ export function evaluateExpression(expression, options, selected) {
         if (bindings.has(name))
             throw new NumericError("INVALID_ARGUMENTS", `Duplicate step '${name}'`, { step: name });
         try {
-            const ast = new Parser(lex(source)).parse();
+            const ast = parseExpression(source);
             const { value, evaluator } = evaluateAst(ast, options, bindings);
             bindings.set(name, value);
             if (!selected || selected.includes(name))

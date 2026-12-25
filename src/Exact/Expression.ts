@@ -15,7 +15,7 @@ export type ExpressionOptions = {
     precisionLoss?: "warn" | "error" | "allow";
 };
 type Token = { type: "number" | "name" | "op" | "end"; text: string; offset: number };
-type Ast = { type: "literal"; text: string } | { type: "variable"; text: string } | { type: "unary"; op: string; child: Ast } | { type: "binary"; op: string; left: Ast; right: Ast } | { type: "call"; name: string; args: Ast[] };
+export type Ast = { type: "literal"; text: string } | { type: "variable"; text: string } | { type: "unary"; op: string; child: Ast } | { type: "binary"; op: string; left: Ast; right: Ast } | { type: "call"; name: string; args: Ast[] };
 type Value = { type: "integer"; value: bigint } | { type: "number"; value: number } | { type: "boolean"; value: boolean } | { type: "fraction"; value: Fraction };
 type OperandContext = "value" | "parameter" | "mask";
 // Python-style ranks: bitwise operators bind tighter than comparisons, so `x & 0xff == 0x41` means `(x & 0xff) == 0x41`.
@@ -459,7 +459,7 @@ class Evaluator {
 }
 
 // Fully parenthesized source, so a caller can confirm how precedence was applied.
-function show(node: Ast): string {
+export function show(node: Ast): string {
     if (node.type === "literal" || node.type === "variable") return node.text;
     if (node.type === "unary") return `(${node.op}${show(node.child)})`;
     if (node.type === "call") return `${node.name}(${node.args.map(show).join(", ")})`;
@@ -528,9 +528,20 @@ function evaluateAst(ast: Ast, options: ExpressionOptions, bindings?: ReadonlyMa
     return { value, evaluator };
 }
 
+export function parseExpression(expression: string) {
+    return new Parser(lex(expression)).parse();
+}
+
+// The symbolic tools use the same literal, signed mask and wrap semantics as evaluate.
+export function evaluateWord(node: Ast, width: number, signed: boolean, variables: Record<string, string>, mask = false) {
+    const evaluator = new Evaluator({ domain: "fixed_width_integer", width, signed, overflow: "wrap", variables });
+    const value = integer(evaluator.evaluate(node, 0, mask ? "mask" : "value"));
+    return { value, warnings: evaluator.warnings };
+}
+
 export function compileExpression(expression: string, options: ExpressionOptions) {
     validateOptions(options);
-    const ast = new Parser(lex(expression)).parse();
+    const ast = parseExpression(expression);
     return (variables = options.variables) => {
         const { value, evaluator } = evaluateAst(ast, { ...options, variables });
         return render(value, evaluator, ast, options);
@@ -557,7 +568,7 @@ export function evaluateExpression(expression: string | Record<string, string> |
         if (!isStepName(name)) throw new NumericError("INVALID_EXPRESSION", `Step name '${name}' must be an identifier and cannot be reserved`);
         if (bindings.has(name)) throw new NumericError("INVALID_ARGUMENTS", `Duplicate step '${name}'`, { step: name });
         try {
-            const ast = new Parser(lex(source)).parse();
+            const ast = parseExpression(source);
             const { value, evaluator } = evaluateAst(ast, options, bindings);
             bindings.set(name, value);
             if (!selected || selected.includes(name)) results[name] = render(value, evaluator, ast, options);

@@ -4,14 +4,15 @@ import { DEFAULT_TOOLSETS, describeIssues, parseArguments, parseToolsets, sugges
 import { integer } from "./Params.js";
 
 describe("toolset selection", () => {
-    it("defaults to everything except legacy", () => {
+    it("keeps legacy and symbolic tools opt-in", () => {
         expect([...parseToolsets(undefined)]).toEqual([...DEFAULT_TOOLSETS]);
         expect([...parseToolsets(" ")]).toEqual([...DEFAULT_TOOLSETS]);
         expect(parseToolsets("default").has("legacy")).toBe(false);
+        expect(parseToolsets("default").has("symbolic")).toBe(false);
     });
     it("combines names, default, and all case-insensitively", () => {
         expect([...parseToolsets("Integer, address")]).toEqual(["integer", "address"]);
-        expect([...parseToolsets("default,legacy")].sort()).toEqual([...TOOLSETS].sort());
+        expect([...parseToolsets("default,legacy,symbolic")].sort()).toEqual([...TOOLSETS].sort());
         expect([...parseToolsets("all")]).toEqual([...TOOLSETS]);
         expect(() => parseToolsets("integer,bits")).toThrow("Unknown toolset bits");
     });

@@ -217,6 +217,53 @@ describe("MCP exact tools", () => {
                 { index: 4, error: { code: "MISSING_FACTS" } }] });
     });
 
+    it("keeps symbolic proofs opt-in and distinguishes unknown from a counterexample", async () => {
+        const name = "expression_equivalence";
+        const defaults = await connectedClient("default");
+        expect((await defaults.listTools()).tools.map(t => t.name)).not.toContain(name);
+        const client = await connectedClient("symbolic");
+        expect((await client.listTools()).tools.map(t => t.name)).toEqual([name, "expression_simplify"]);
+        const options = { width: 32, signed: false, overflow: "wrap" };
+        const check = async (left: string, right: string, maxCases?: number) =>
+            (await client.callTool({ name, arguments: { ...options, left, right, maxCases } })).structuredContent;
+        expect(await check("(x ^ y) + 2 * (x & y)", "x + y")).toMatchObject({
+            status: "verified", verified: true, equivalent: true, method: "bit_positions", checked: 97
+        });
+        expect(await check("(x & 0x55555555) + (x & 0xaaaaaaaa)", "x")).toMatchObject({ status: "verified", equivalent: true });
+        expect(await check("x & 1", "x")).toMatchObject({
+            status: "counterexample", equivalent: false,
+            counterexample: { variables: { x: "2" }, left: { decimal: "0" }, right: { decimal: "2" } }
+        });
+        expect(await check("x & (x - 1)", "0", 3)).toMatchObject({ status: "unknown", equivalent: null, checked: 3 });
+        expect(await check("x & (x - 1)", "0", 4)).toMatchObject({
+            status: "counterexample", method: "exhaustive", counterexample: { variables: { x: "3" } }
+        });
+        expect(await check("x / x", "1")).toMatchObject({ status: "unsupported", equivalent: null });
+        expect(await check("x + y", "y + x", 96)).toMatchObject({ status: "unknown", equivalent: null, requiredCases: 97 });
+        expect(await errorOf(client, name, { ...options, left: "x", right: "x", overflow: "saturate" }))
+            .toMatchObject({ code: "INVALID_ARGUMENTS" });
+        expect(await errorOf(client, name, { ...options, left: "x +", right: "x" })).toMatchObject({ code: "INVALID_EXPRESSION" });
+    });
+
+    it("simplifies only proved identities and never hides a rejected operand", async () => {
+        const client = await connectedClient("default,symbolic");
+        const name = "expression_simplify";
+        const options = { width: 8, signed: false, overflow: "wrap" };
+        const simplify = async (expression: string, maxCases?: number) =>
+            (await client.callTool({ name, arguments: { ...options, expression, maxCases } })).structuredContent;
+        expect(await simplify("((x ^ y) + 2 * (x & y))")).toMatchObject({
+            changed: true, verified: true, expression: "x + y", method: "bit_positions"
+        });
+        expect(await simplify("(x & 0x55) + (x & 0xaa)")).toMatchObject({ expression: "x", verified: true });
+        expect(await simplify("(x * y) ^ (x * y)")).toMatchObject({
+            expression: "0", method: "identities", before: { repeatedSubexpressions: 1 }
+        });
+        expect(await simplify("(x * y) + (250 + 6)", 1)).toMatchObject({ expression: "(x * y)", verified: true, budgetExhausted: true });
+        expect(await simplify("x * y", 1)).toMatchObject({ changed: false, status: "unchanged", budgetExhausted: true });
+        expect(await simplify("rol(x, 1)")).toMatchObject({ status: "unsupported", verified: false });
+        expect(await errorOf(client, name, { ...options, expression: "0 * 256" })).toMatchObject({ code: "OUT_OF_RANGE" });
+    });
+
     it("selects toolsets and keeps every parameter schema inline", async () => {
         const all = (await (await connectedClient("all")).listTools()).tools;
         const names = all.map((tool) => tool.name);

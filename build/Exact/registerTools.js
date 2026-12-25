@@ -5,6 +5,7 @@ import { bytesToInt, bytesToIntArray, integerView, intToBytes, MAX_ARRAY_ELEMENT
 import { floatDecode, floatEncode, floatScan, floatUlp, MAX_FLOAT_ELEMENTS } from "./FloatBits.js";
 import { abiLayout, scalarTypes, structLayout } from "./StructLayout.js";
 import { simdLanes } from "./Simd.js";
+import { expressionEquivalence, expressionSimplify } from "./Symbolic.js";
 import { byteChecksum, byteTransform, CHECKSUM_LIMIT, TRANSFORM_LIMIT } from "./ByteOperations.js";
 import { constantDivision } from "./ConstantDivision.js";
 import { isStepName, MAX_STEPS } from "./Expression.js";
@@ -26,6 +27,22 @@ export function registerExactTools(toolset) {
     registerExpressionTool(toolset("expression"), "evaluate");
     registerScalarTools(toolset("scalar"));
     registerApproximateTools(toolset("approximate"));
+    registerSymbolicTools(toolset("symbolic"));
+}
+function registerSymbolicTools(add) {
+    const options = {
+        width: bitWidth("Shared integer width in bits, 1-1024"),
+        signed: signedness(),
+        overflow: z.literal("wrap").describe("Compare final word values under modular arithmetic, excluding intermediate flags"),
+        maxCases: z.int().min(1).max(65536).optional().describe("Assignment budget, default 16384. A separate node budget may lower it")
+    };
+    const formula = () => z.string().min(1).max(4096).describe("Integer literals, symbolic names, parentheses, + - * & | ^ ~");
+    add("expression_equivalence", "Prove fixed-width equality, return a concrete counterexample or report unknown. Never treats an incomplete search as proof.", {
+        ...options, left: formula(), right: formula()
+    }, ({ left, right, maxCases = 16384, ...word }) => expressionEquivalence(left, right, word, maxCases));
+    add("expression_simplify", "Fold constants and simplify word identities. Return only proven reductions. Unchanged does not imply minimality.", {
+        ...options, expression: formula()
+    }, ({ expression, maxCases = 16384, ...word }) => expressionSimplify(expression, word, maxCases));
 }
 function registerIntegerTools(add) {
     const conversionInput = () => z.union([integer("Integer text or safe JSON integer"), z.object({

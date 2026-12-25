@@ -4,9 +4,9 @@ import { NumericError } from "./Numeric.js";
 import { registerValidationBatch } from "./ValidationBatch.js";
 // Every tool is a pure calculation over its arguments.
 const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-export const TOOLSETS = ["integer", "address", "expression", "scalar", "approximate", "legacy"];
+export const TOOLSETS = ["integer", "address", "expression", "scalar", "approximate", "legacy", "symbolic"];
 // The legacy binary64 tools duplicate evaluate and statistics_calculate, so they cost context without adding capability.
-export const DEFAULT_TOOLSETS = TOOLSETS.filter((toolset) => toolset !== "legacy");
+export const DEFAULT_TOOLSETS = TOOLSETS.filter((toolset) => toolset !== "legacy" && toolset !== "symbolic");
 // Accepts a comma-separated list such as "integer,address", plus "default" and "all".
 export function parseToolsets(text) {
     const names = (text ?? "").split(",").map((name) => name.trim().toLowerCase()).filter(Boolean);

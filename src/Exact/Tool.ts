@@ -7,10 +7,10 @@ import { registerValidationBatch } from "./ValidationBatch.js";
 // Every tool is a pure calculation over its arguments.
 const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
-export const TOOLSETS = ["integer", "address", "expression", "scalar", "approximate", "legacy"] as const;
+export const TOOLSETS = ["integer", "address", "expression", "scalar", "approximate", "legacy", "symbolic"] as const;
 export type Toolset = (typeof TOOLSETS)[number];
 // The legacy binary64 tools duplicate evaluate and statistics_calculate, so they cost context without adding capability.
-export const DEFAULT_TOOLSETS: readonly Toolset[] = TOOLSETS.filter((toolset) => toolset !== "legacy");
+export const DEFAULT_TOOLSETS: readonly Toolset[] = TOOLSETS.filter((toolset) => toolset !== "legacy" && toolset !== "symbolic");
 
 // Accepts a comma-separated list such as "integer,address", plus "default" and "all".
 export function parseToolsets(text: string | undefined): Set<Toolset> {

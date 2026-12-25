@@ -1,5 +1,47 @@
 import { describe, expect, it } from "vitest";
 import { evaluateExpression } from "./Expression.js";
+import { expressionEquivalence, expressionSimplify } from "./Symbolic.js";
+
+describe("word expression proofs", () => {
+    it("exhausts all pairs for general expressions and handles signed boundary patterns", () => {
+        const options = { signed: true, width: 4, overflow: "wrap" } as const;
+        expect(expressionEquivalence("x*y", "y*x", options, 256)).toMatchObject({
+            method: "exhaustive", status: "verified", checked: 256
+        });
+        expect(expressionEquivalence("x*y", "y*x", options, 255)).toMatchObject({ status: "unknown", equivalent: null });
+        expect(expressionEquivalence("x & 0x7", "x", options, 5)).toMatchObject({
+            status: "counterexample", counterexample: { variables: { x: "-8" }, right: { hexadecimal: "0x8" } }
+        });
+        expect(expressionEquivalence("x", "x & 0xf", options, 5)).toMatchObject({ verified: true });
+        expect(expressionSimplify("x & 0xf", options, 5)).toMatchObject({ expression: "x" });
+        expect(expressionEquivalence("~(x + y)", "~x - y", options, 13)).toMatchObject({ verified: true });
+        expect(expressionEquivalence("x ^ x", "0", { ...options, width: 1 }, 2)).toMatchObject({ verified: true });
+        expect(expressionEquivalence("x ^ x", "0", { ...options, width: 1024 }, 1025)).toMatchObject({ verified: true });
+    });
+
+    it("agrees with independent full-domain comparisons on small words", () => {
+        const options = { signed: false, width: 3, overflow: "wrap" } as const;
+        const expressions: [string, (x: number, y: number) => number][] = [
+            ["x + y", (x,y) => x+y], ["(x ^ y) + 2 * (x & y)", (x,y) => (x^y)+2*(x&y)],
+            ["x", x => x], ["(x & 5) + (x & 2)", x => (x&5)+(x&2)], ["x & 1", x => x&1],
+            ["~(x + y)", (x,y) => ~(x+y)], ["~x - y", (x,y) => ~x-y],
+            ["(x + y) & 4", (x,y) => (x+y)&4], ["(x * y) - (y * x)", (x,y) => x*y-y*x],
+            ["0", () => 0], ["x & (x - 1)", x => x&(x-1)], ["3 * (x | 2) + 7", x => 3*(x|2)+7]
+        ];
+        for (const [left, a] of expressions) for (const [right, b] of expressions) {
+            let same = true;
+            for (let x = 0; x < 8; x++) for (let y = 0; y < 8; y++) {
+                if ((a(x,y) & 7) !== (b(x,y) & 7)) same = false;
+            }
+            const result = expressionEquivalence(left, right, options, 64);
+            expect(result.equivalent, `${left} vs ${right}`).toBe(same);
+            if ("counterexample" in result && result.counterexample) {
+                const { x = "0", y = "0" } = result.counterexample.variables;
+                expect(a(+x,+y) & 7).not.toBe(b(+x,+y) & 7);
+            }
+        }
+    });
+});
 
 describe("typed expression evaluation", () => {
     it("documents ambiguous numeric conventions and accepts leading decimal points", () => {

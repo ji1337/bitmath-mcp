@@ -26,7 +26,7 @@ const { version } = createRequire(import.meta.url)("../package.json") as { versi
 const INSTRUCTIONS = "Use text for exact decimals and large integers (decimal, 0x, 0b, 0o). Supply source facts and explicit widths. Check exact, warnings and error.code.";
 
 export type ServerOptions = {
-    // Comma-separated toolsets (integer, address, expression, scalar, approximate, legacy), "default", or "all".
+    // Comma-separated toolsets (integer, address, expression, scalar, approximate, legacy, symbolic), "default", or "all".
     toolsets?: string;
 };
 

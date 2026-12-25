@@ -372,6 +372,32 @@ The compact response contains `"values": ["0x20","0x28","0x30","0x38"]`. Ranges 
 
 </details>
 
+### Check fixed-width identities (opt-in, v0.8.0 checkout)
+
+Use the [local checkout](#quick-start) and set `MATH_MCP_TOOLSETS=default,symbolic` for the server. The npm examples above pin an earlier version. These tools compare final integer words under explicit wrapping arithmetic. They do not compare intermediate overflows, CPU flags or C undefined behavior.
+
+Call `expression_equivalence` with two expressions. Every variable ranges over all values of the declared type.
+
+```json
+{
+  "width": 32, "signed": false, "overflow": "wrap",
+  "left": "(x ^ y) + 2 * (x & y)", "right": "x + y"
+}
+```
+
+This identity is verified in 97 assignments. For sums of independent bitwise contributions with constant coefficients, checking zero and each bit position separately covers the full domain, including position-dependent masks. General expressions such as `x & (x - 1)` require exhaustive comparison unless the syntax trees match. At 8 bits, comparing that expression with `0` gives `unknown` with `maxCases: 3` and a counterexample at `x = 3` with `maxCases: 4`.
+
+| Status | Meaning |
+| --- | --- |
+| `verified` | The final words agree for every input. |
+| `counterexample` | Replay the returned variables to see the disagreement. |
+| `unknown` | The budget ran out. Equivalence is undecided. |
+| `unsupported` | An operation lies outside the supported integer subset. |
+
+`expression_simplify` takes the same word settings and one `expression` instead of `left` and `right`. It folds constants, applies local identities and checks a small set of shorter forms. `unchanged` means no reduction was found. No minimality guarantee is made.
+
+Use integer literals, names, parentheses and `+ - * & | ^ ~`. Both tools require `width`, `signed` and `overflow: "wrap"`. The assignment limit defaults to 16,384 and can be set up to 65,536. A separate limit on evaluated nodes can reduce it. Input errors such as out-of-range literals still fail the call.
+
 ### Numerical results
 
 For determinants, `belowTolerance` flags small pivots while nonzero pivots still contribute to the result. Inversion and solving reject pivots at or below the threshold. Quadratic results omit the discriminant if its original magnitude falls outside binary64 range.
@@ -384,7 +410,7 @@ Correlation is undefined when either data set is constant. Standard deviation is
 
 ## Toolsets
 
-The default catalog includes the first five groups. Set `MATH_MCP_TOOLSETS` to a comma-separated list to limit discovery. Use `all` or `default,legacy` to enable the original tools as well. The connected client's `tools/list` response gives the full parameter schemas.
+The default catalog includes the first five groups. Set `MATH_MCP_TOOLSETS` to a comma-separated list to limit discovery. Add `symbolic` for word proofs or `legacy` for the original tools. Use `all` for both. The connected client's `tools/list` response gives the full parameter schemas.
 
 | If you need to… | Start with | Toolset |
 | --- | --- | --- |
@@ -405,6 +431,7 @@ The default catalog includes the first five groups. Set `MATH_MCP_TOOLSETS` to a
 | `scalar` | `rational_calculate`, `rational_to_decimal`, `decimal_calculate`, `modular_calculate`, `extended_gcd`, `is_prime`, `factor_bounded`, `euler_phi`, `combinatorial`, `binomial_pmf` |
 | `approximate` | `statistics_calculate`, `complex_calculate`, `vector_calculate`, `matrix_calculate`, `polynomial_roots`, `numerical_root`, `numerical_integrate`, `numerical_differentiate`, `normal_probability` |
 | `legacy` | Original arithmetic, statistics and trigonometry tools, plus `calculate` with tracing enabled by default |
+| `symbolic` | `expression_equivalence`, `expression_simplify` |
 
 For clients upgrading from v0.2.0, read address results from `value` and fixed-width patterns from `bits.hexadecimal`. Legacy arithmetic tools retain plain-text `content`. The `size` option on `int_convert` is in **bytes**, while `width` on the typed tools is in **bits**.
 
