@@ -1,4 +1,5 @@
 import { binaryExponent, binaryUnits, NumericError, requireFinite, scaleBinary, scaledInteger, UNIT_EXPONENT } from "./Numeric.js";
+import { rationalToBinary64 } from "./FloatBits.js";
 
 function samples(values: number[]): number[] {
     if (!Array.isArray(values) || values.length === 0 || values.length > 100000 || values.some((value) => !Number.isFinite(value))) {
@@ -10,7 +11,7 @@ function finite(value: number): number {
     return requireFinite(value, "Statistical result");
 }
 // Neumaier compensated summation: exact for sums such as [1e16, 1, -1e16] that naive addition gets wrong.
-function sum(values: number[]): number {
+export function sum(values: number[]): number {
     let total = 0, compensation = 0;
     for (const value of values) {
         const next = total + value;
@@ -19,6 +20,7 @@ function sum(values: number[]): number {
     }
     const result = total + compensation;
     if (Number.isFinite(result)) return result;
+    if (values.some(value => !Number.isFinite(value))) return values.reduce((total, value) => total + value, 0);
     // Retry only overflowing sums, retaining small terms through cancellation.
     const units = values.reduce((acc, value) => acc + binaryUnits(value), 0n);
     return scaledInteger(units, UNIT_EXPONENT);
@@ -86,8 +88,8 @@ export function statisticsCalculate(
     }
     const divisor = sample ? data.length - 1 : data.length;
     if (divisor === 0) throw new NumericError("INVALID_SAMPLE", "Sample statistic requires at least two observations");
-    const left = centered(data);
     if (operation === "variance" || operation === "stddev") {
+        const left = centered(data);
         const variance = sumSquares(left.deviations) / divisor;
         const value = operation === "stddev" ? scaleBinary(Math.sqrt(variance), left.exponent)
             : scaleBinary(variance, 2 * left.exponent);
@@ -97,13 +99,25 @@ export function statisticsCalculate(
     if (other === undefined) throw new NumericError("MISSING_OPERAND", "Second data set is required");
     const second = samples(other);
     if (second.length !== data.length) throw new NumericError("DIMENSION_MISMATCH", "Data sets must have equal lengths");
-    const right = centered(second);
-    const cross = sum(left.deviations.map((value, index) => value * right.deviations[index]));
     if (operation === "covariance") {
-        const value = scaleBinary(cross / divisor, left.exponent + right.exponent);
-        if (value === 0 && cross !== 0) throw new NumericError("UNDERFLOW", "Covariance underflows binary64");
+        // n * sum(xy) - sum(x) * sum(y) is the centered cross product times n.
+        // Keep it exact through cancellation and round only after division.
+        let sumLeft = 0n, sumRight = 0n, sumProducts = 0n;
+        for (let index = 0; index < data.length; index++) {
+            const x = binaryUnits(data[index]), y = binaryUnits(second[index]);
+            sumLeft += x;
+            sumRight += y;
+            sumProducts += x * y;
+        }
+        const count = BigInt(data.length);
+        const numerator = count * sumProducts - sumLeft * sumRight;
+        const denominator = (count * BigInt(divisor)) << BigInt(-2 * UNIT_EXPONENT);
+        const value = rationalToBinary64(numerator, denominator);
+        if (value === 0 && numerator !== 0n) throw new NumericError("UNDERFLOW", "Covariance underflows binary64");
         return { ...result(operation, value), sample };
     }
+    const left = centered(data), right = centered(second);
+    const cross = sum(left.deviations.map((value, index) => value * right.deviations[index]));
     if (left.constant || right.constant) throw new NumericError("INVALID_DOMAIN", "Correlation is undefined for constant data");
     const scale = Math.sqrt(sumSquares(left.deviations) * sumSquares(right.deviations));
     return result(operation, Math.max(-1, Math.min(1, cross / scale)));

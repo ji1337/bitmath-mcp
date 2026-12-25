@@ -12,6 +12,17 @@ describe("exact rational and controlled decimal", () => {
         expect(() => rationalToDecimal("1/3")).toThrow("explicit precision");
         expect(rationalToDecimal("1/3", 4)).toMatchObject({ value: "0.3333", exact: false, rounded: true });
     });
+    it("accepts the text of a reduced fraction whose operands fit separately", () => {
+        const numerator = "1" + "0".repeat(2047);
+        const denominator = "9".repeat(2048);
+        const text = `${numerator}/${denominator}`;
+        expect(rationalCalculate("divide", numerator, denominator)).toMatchObject({ text });
+        expect(rationalToDecimal(text, 2)).toMatchObject({ value: "0.10" });
+    });
+    it("pads a large exact decimal without changing its size", () => {
+        const value = "1" + "0".repeat(2466);
+        expect(rationalToDecimal(value, 1)).toMatchObject({ value: value + ".0", exact: true });
+    });
     it("uses explicit rounding modes", () => {
         expect(rationalToDecimal("1/8", 2, "half_even")).toMatchObject({ value: "0.12" });
         expect(rationalToDecimal("1/8", 2, "half_up")).toMatchObject({ value: "0.13" });

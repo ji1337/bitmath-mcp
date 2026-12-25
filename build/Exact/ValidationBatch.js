@@ -57,7 +57,8 @@ export function registerValidationBatch(add, invoke) {
             const { warnings, informationLoss, overflowed, rounded, inputValidation, exact } = result;
             if (output === "compact") {
                 const validation = inputValidation;
-                const evidence = validation && (validation.declaredSource || validation.defaults || validation.derived || validation.unchecked);
+                const evidence = validation && (validation.declaredSource || validation.defaults || validation.derived ||
+                    validation.unchecked || validation.rangesChecked === false);
                 const diagnostics = warnings || informationLoss || overflowed || rounded || evidence || exact === false;
                 if (valid && !diagnostics)
                     return { index, ok: true, valid, omit: true };

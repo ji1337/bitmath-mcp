@@ -12,13 +12,14 @@ export class NumericError extends Error {
 export function binaryExponent(value) {
     return value === 0 ? 0 : Math.min(1023, Math.floor(Math.log2(Math.abs(value))));
 }
-// Keep the scale itself in the normal binary64 range, even for subnormal operands.
+// Use the smallest representable power of two in the final multiplication.
+// Splitting earlier can round a subnormal intermediate before rounding the result.
 export function scaleBinary(value, exponent) {
     while (exponent > 1023) {
         value *= 2 ** 1023;
         exponent -= 1023;
     }
-    while (exponent < -1022) {
+    while (exponent < UNIT_EXPONENT) {
         value *= 2 ** -1022;
         exponent += 1022;
     }
@@ -113,7 +114,8 @@ export function integerPreview(text) {
     return text.length <= 64 ? text : `${text.slice(0, 64)}… (${text.length} characters)`;
 }
 export function parseInteger(text) {
-    if (text.length > MAX_EXACT_BITS + 3) {
+    // A signed binary literal can separate every pair of digits.
+    if (text.length > 2 * MAX_EXACT_BITS + 2) {
         throw new NumericError("INTEGER_TOO_LARGE", `Input exceeds ${MAX_EXACT_BITS} bits`);
     }
     const trimmed = text.trim();

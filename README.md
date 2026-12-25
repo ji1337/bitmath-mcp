@@ -52,7 +52,7 @@ Install [Node.js LTS](https://nodejs.org/) with npm. Run the latest version from
 npx -y bitmath-mcp
 ```
 
-The server waits for MCP messages on **stdio**. For normal use, let your client start it with one of the configurations below. The first launch downloads the package and dependencies. The examples pin `0.11.0` so you can choose when to upgrade.
+The server waits for MCP messages on **stdio**. For normal use, let your client start it with one of the configurations below. The first launch downloads the package and dependencies. The examples pin `0.11.1` so you can choose when to upgrade.
 
 ### Codex
 
@@ -61,7 +61,7 @@ Add this table to [`~/.codex/config.toml`](https://developers.openai.com/codex/m
 ```toml
 [mcp_servers.bitmath-mcp]
 command = "npx"
-args = ["-y", "bitmath-mcp@0.11.0"]
+args = ["-y", "bitmath-mcp@0.11.1"]
 startup_timeout_sec = 60
 # env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
@@ -76,7 +76,7 @@ Leave `env` commented for the default tools. Uncomment it to limit discovery to 
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "bitmath-mcp@0.11.0"]
+      "args": ["-y", "bitmath-mcp@0.11.1"]
     }
   }
 }
@@ -92,7 +92,7 @@ Leave `env` commented for the default tools. Uncomment it to limit discovery to 
   "mcp": {
     "bitmath-mcp": {
       "type": "local",
-      "command": ["npx", "-y", "bitmath-mcp@0.11.0"]
+      "command": ["npx", "-y", "bitmath-mcp@0.11.1"]
     }
   }
 }
@@ -320,7 +320,7 @@ Set `strict: true` on the following tools when defaults could change the interpr
 | `relative_target` | `addressWidth`, `displacementWidth` and `displacementKind` |
 | `evaluate`, legacy `calculate` | `domain`. The `number` domain also rejects detected input digit loss. |
 
-Use `virtual_address`, `relative_virtual_address` or `file_offset` for `valueKind`. The tool checks the declared kind against the conversion direction. `file_rva` maps only the file-backed range of the supplied section.
+Use `virtual_address`, `relative_virtual_address` or `file_offset` for `valueKind`. The tool checks the declared kind against the conversion direction. `file_rva` maps only the file-backed range of the supplied section. PE section header fields and RVAs must fit 32 unsigned bits.
 
 For `relative_target`, supply the address immediately after the instruction. Use `signed_displacement` for a signed value or `raw_bits` for an encoded pattern. Supply `displacementWidth` for raw bits and for nonnegative values with a `0x`, `0b` or `0o` prefix. The address and displacement can have different widths.
 
@@ -410,7 +410,7 @@ The compact response contains `"values": ["0x20","0x28","0x30","0x38"]`. Ranges 
 - Integer `/` requires an exact quotient. `div(a, b)` truncates toward zero. `%` follows the dividend's sign. `**` means power and `^` means XOR.
 - `010` is decimal and produces a warning in expressions. Write `0o10` for octal. The `number`, `decimal` and `rational` domains accept `.5`.
 - In the `number` domain, `round(-2.5)` follows JavaScript and returns `-2`. Use `round_away(-2.5)` for C-style rounding to `-3`. Both round to nearest and differ only on negative ties.
-- With fixed-width `overflow: "wrap"`, exponentiation wraps intermediate products. The nonnegative exponent may exceed the result width.
+- Shift counts and the exponent in wrapping powers use integer arithmetic independent of the result width. With unsigned 3-bit wrapping, `1 >> (4 + 4)` shifts by 8. A previous step keeps its already computed value, including any wrap.
 - Bitwise operators bind tighter than comparisons. Signed fixed-width `>>` performs an arithmetic shift and `>>>` a logical shift. Use `sext`, `zext`, `mask`, `popcount` and `bit_length` for bit operations. `rol`, `ror`, `ashr` and `lshr` require a width.
 - In signed fixed-width expressions, direct operands of `&`, `|`, `^` and `~` may use a full-width hexadecimal, binary or octal pattern. For example, `x & 0x80000000` tests the sign bit at width 32. The result includes a warning when the pattern is interpreted as negative. Arithmetic and decimal inputs retain signed range checks.
 - Use `trace: true` to inspect the parsed expression and up to 32 intermediate operations. Compact integer output accepts `decimal`, `hex` or `binary` for `radix`. Standard output preserves padded raw bits.
@@ -536,7 +536,7 @@ Enable the two symbolic tools with `MATH_MCP_TOOLSETS=default,symbolic`. Use `ex
 
 ### Check fixed-width identities (opt-in)
 
-Set `MATH_MCP_TOOLSETS=default,symbolic` on the server and reconnect. With npm, use `npx -y bitmath-mcp@0.11.0`. These tools compare final integer words under explicit wrapping arithmetic. They do not compare intermediate overflows, CPU flags or C undefined behavior.
+Set `MATH_MCP_TOOLSETS=default,symbolic` on the server and reconnect. With npm, use `npx -y bitmath-mcp@0.11.1`. These tools compare final integer words under explicit wrapping arithmetic. They do not compare intermediate overflows, CPU flags or C undefined behavior.
 
 Call `expression_equivalence` with two expressions. Every variable ranges over all values of the declared type.
 
@@ -590,7 +590,7 @@ For `verificationMethod: "c_statements"`, verification composes local identities
 
 **Hex-Rays pseudocode** · In `expression_simplify`, use `syntax: "hexrays"` and `signed: false` for the raw return bits. Confirm the return width and wrapping arithmetic in the disassembly, even when the decompiler prints `__int64` for an EAX result.
 
-**Source checkout** · Check each `>>` against the instructions. The promoted left operand selects arithmetic shift for signed types and logical shift for unsigned types. For `int x` with bits `0x80000000`, `x >> 1` yields `0xc0000000` and `(unsigned int)x >> 1` yields `0x40000000`. Version 0.11.0 assumed logical shifts throughout. The Hex-Rays reader now accepts `+= -= *= &= |= ^= <<= >>=` on initialized scalars and supported fields. Plain `evaluate` formulas remain assignment-free.
+**Shifts and assignments** · Check each `>>` against the instructions. The promoted left operand selects arithmetic shift for signed types and logical shift for unsigned types. For `int x` with bits `0x80000000`, `x >> 1` yields `0xc0000000` and `(unsigned int)x >> 1` yields `0x40000000`. Version 0.11.0 assumed logical shifts throughout. The Hex-Rays reader now accepts `+= -= *= &= |= ^= <<= >>=` on initialized scalars and supported fields. Plain `evaluate` formulas remain assignment-free.
 
 ```json
 {

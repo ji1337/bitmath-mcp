@@ -240,9 +240,9 @@ class Evaluator {
         }
         return result;
     }
-    fit(value) {
+    fit(value, context = "value") {
         const { domain, width, signed, overflow = "error" } = this.options;
-        if (domain === "bigint")
+        if (domain === "bigint" || context === "parameter")
             return { type: "integer", value: requireResultSize(value) };
         if (width === undefined)
             throw new NumericError("INVALID_WIDTH", "Width is required");
@@ -252,19 +252,19 @@ class Evaluator {
         this.overflowed ||= fitted.overflowed;
         return { type: "integer", value: fitted.value };
     }
-    bits(value) {
+    bits(value, context = "value") {
         const n = integer(value), { domain, width, signed } = this.options;
-        if (domain === "bigint")
+        if (domain === "bigint" || context === "parameter")
             return n;
         if (width === undefined)
             throw new NumericError("INVALID_WIDTH", "Width is required");
         requireInRange(n, width, domain === "fixed_width_integer" && (signed ?? false));
         return rawBits(n, width);
     }
-    fromBits(bits) {
+    fromBits(bits, context = "value") {
         const { domain, width, signed } = this.options;
-        if (domain === "bigint")
-            return this.fit(bits);
+        if (domain === "bigint" || context === "parameter")
+            return this.fit(bits, context);
         if (width === undefined)
             throw new NumericError("INVALID_WIDTH", "Width is required");
         const raw = rawBits(bits, width);
@@ -346,7 +346,8 @@ class Evaluator {
                 this.warnLeadingZero(node.child.text);
                 return this.record("-", this.integerInput(-parseInteger(node.child.text), context));
             }
-            const child = this.evaluate(node.child, depth + 1, node.op === "~" ? "mask" : "value");
+            const operand = context === "parameter" ? context : node.op === "~" ? "mask" : "value";
+            const child = this.evaluate(node.child, depth + 1, operand);
             if (node.op === "!")
                 return this.record("!", { type: "boolean", value: !boolean(child) });
             if (child.type === "fraction" && (node.op === "+" || node.op === "-")) {
@@ -359,40 +360,42 @@ class Evaluator {
                 return this.record(node.op, finite(node.op === "-" ? -number(child) : number(child)));
             }
             if (node.op === "~")
-                return this.record("~", this.fromBits(~this.bits(child)));
+                return this.record("~", this.fromBits(~this.bits(child, context), context));
             if (node.op === "+")
                 return child;
-            if (this.options.domain === "bitvector")
+            if (this.options.domain === "bitvector" && context !== "parameter")
                 throw new NumericError("TYPE_MISMATCH", "Bitvector negation requires an explicit integer interpretation");
-            return this.record("-", this.fit(-integer(child)));
+            return this.record("-", this.fit(-integer(child), context));
         }
         if (node.type === "call") {
             // Counts and explicit cast sources have their own bounds, independent of the destination width.
             const args = node.args.map((arg, index) => {
-                const parameter = ["mask", "sext", "zext"].includes(node.name)
+                const parameter = context === "parameter" || ["mask", "sext", "zext"].includes(node.name)
                     || (index === 1 && ["rol", "ror", "lshr", "ashr"].includes(node.name));
                 return this.evaluate(arg, depth + 1, parameter ? "parameter" : "value");
             });
-            return this.call(node.name, args);
+            return this.call(node.name, args, context);
         }
         const op = node.op;
         const operand = ["&", "|", "^"].includes(op) ? "mask" : "value";
-        const left = this.evaluate(node.left, depth + 1, operand);
+        const inputs = context === "parameter" ? context : operand;
+        const left = this.evaluate(node.left, depth + 1, inputs);
         if (op === "&&" && !boolean(left))
             return this.record(op, { type: "boolean", value: false });
         if (op === "||" && boolean(left))
             return this.record(op, { type: "boolean", value: true });
-        const wrappingPower = op === "**" && this.options.domain === "fixed_width_integer" && this.options.overflow === "wrap";
+        const wrappingPower = op === "**" && context !== "parameter"
+            && this.options.domain === "fixed_width_integer" && this.options.overflow === "wrap";
         const parameter = wrappingPower || ["<<", ">>", ">>>"].includes(op);
-        const right = this.evaluate(node.right, depth + 1, parameter ? "parameter" : operand);
+        const right = this.evaluate(node.right, depth + 1, parameter ? "parameter" : inputs);
         if (op === "&&" || op === "||")
             return this.record(op, { type: "boolean", value: op === "&&" ? boolean(left) && boolean(right) : boolean(left) || boolean(right) });
         if (["==", "!=", "<", "<=", ">", ">="].includes(op)) {
             if (left.type !== right.type || left.type === "boolean")
                 throw new NumericError("TYPE_MISMATCH", "Comparison requires matching numeric types");
             if (this.options.domain === "fixed_width_integer" || this.options.domain === "bitvector") {
-                this.bits(left);
-                this.bits(right);
+                this.bits(left, context);
+                this.bits(right, context);
             }
             const fractions = left.type === "fraction" && right.type === "fraction";
             const a = fractions ? compareFractions(left.value, right.value) : left.value;
@@ -413,7 +416,7 @@ class Evaluator {
             return this.record(op, lost ? this.underflow(finite(value)) : finite(value));
         }
         if (["+", "-", "*", "/", "%", "**"].includes(op)) {
-            if (this.options.domain === "bitvector")
+            if (this.options.domain === "bitvector" && context !== "parameter")
                 throw new NumericError("TYPE_MISMATCH", "Bitvector arithmetic requires an explicit integer interpretation");
             const a = integer(left), b = integer(right);
             if (wrappingPower) {
@@ -421,39 +424,41 @@ class Evaluator {
                 return this.record(op, this.fit(result));
             }
             if (this.options.domain === "fixed_width_integer") {
-                this.bits(left);
-                this.bits(right);
+                this.bits(left, context);
+                this.bits(right, context);
             }
             if ((op === "/" || op === "%") && b === 0n)
                 throw new NumericError("DIVIDE_BY_ZERO", "Divisor must not be zero");
             if (op === "/" && a % b !== 0n)
                 throw new NumericError("NON_INTEGRAL_QUOTIENT", "'/' requires an exact quotient; div(a, b) truncates toward zero", { operator: op });
             if (op === "**")
-                return this.record(op, this.fit(power(a, b)));
-            return this.record(op, this.fit(op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "/" ? a / b : a % b));
+                return this.record(op, this.fit(power(a, b), context));
+            return this.record(op, this.fit(op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "/" ? a / b : a % b, context));
         }
         if (operand === "mask") {
-            const a = this.bits(left), b = this.bits(right);
-            return this.record(op, this.fromBits(op === "&" ? a & b : op === "|" ? a | b : a ^ b));
+            const a = this.bits(left, context), b = this.bits(right, context);
+            return this.record(op, this.fromBits(op === "&" ? a & b : op === "|" ? a | b : a ^ b, context));
         }
         if (["<<", ">>", ">>>"].includes(op)) {
-            const a = this.bits(left), shift = BigInt(count(right));
-            const width = this.options.domain === "bigint" ? undefined : this.options.width;
+            const shiftContext = op === ">>>" ? "value" : context;
+            const a = this.bits(left, shiftContext), shift = BigInt(count(right));
+            const width = this.options.domain === "bigint" || shiftContext === "parameter" ? undefined : this.options.width;
             if (shiftDiscards(a, shift, op === "<<" ? "left" : "right", width))
                 this.discard(op);
             if (op === "<<")
-                return this.record(op, this.fromBits(a << shift));
+                return this.record(op, this.fromBits(a << shift, shiftContext));
             if (op === ">>>") {
                 if (this.options.domain === "bigint")
                     throw new NumericError("TYPE_MISMATCH", "Logical shift requires an explicit width");
                 return this.record(op, this.fromBits(a >> shift));
             }
-            const interpreted = this.options.domain === "fixed_width_integer" && this.options.signed ? interpretBits(a, this.options.width, true) : this.options.domain === "bigint" ? integer(left) : a;
-            return this.record(op, this.fromBits(interpreted >> shift));
+            const interpreted = width !== undefined && this.options.domain === "fixed_width_integer" && this.options.signed
+                ? interpretBits(a, width, true) : a;
+            return this.record(op, this.fromBits(interpreted >> shift, shiftContext));
         }
         throw new NumericError("INVALID_EXPRESSION", `Unsupported operator '${op}'`);
     }
-    call(name, args) {
+    call(name, args, context) {
         const arity = { abs: 1, min: 2, max: 2, gcd: 2, div: 2, mask: 2, rol: 2, ror: 2, ashr: 2, lshr: 2, popcount: 1, bit_length: 1, sext: 2, zext: 2, atan2: 2, hypot: 2 };
         const expected = Object.hasOwn(arity, name) ? arity[name] : Object.hasOwn(NUMBER_FUNCTIONS, name) ? 1 : undefined;
         if (expected === undefined)
@@ -477,12 +482,16 @@ class Evaluator {
             }
             if (args[0].type !== args[1].type || args[0].type === "boolean")
                 throw new NumericError("TYPE_MISMATCH", "Operands must have matching numeric types");
-            if (this.options.domain === "fixed_width_integer" || this.options.domain === "bitvector") {
-                this.bits(args[0]);
-                this.bits(args[1]);
+            if (args[0].type === "number") {
+                const operation = name === "min" ? Math.min : Math.max;
+                const result = operation(args[0].value, number(args[1]));
+                return this.record(name, Object.is(result, args[0].value) ? args[0] : args[1]);
             }
-            const a = args[0].type === "number" ? number(args[0]) : integer(args[0]);
-            const b = args[0].type === "number" ? number(args[1]) : integer(args[1]);
+            if (this.options.domain === "fixed_width_integer" || this.options.domain === "bitvector") {
+                this.bits(args[0], context);
+                this.bits(args[1], context);
+            }
+            const a = integer(args[0]), b = integer(args[1]);
             return this.record(name, name === "min" ? (a <= b ? args[0] : args[1]) : (a >= b ? args[0] : args[1]));
         }
         if (name === "abs" && args[0].type === "fraction") {
@@ -490,23 +499,23 @@ class Evaluator {
             return this.record(name, scalar({ numerator: numerator < 0n ? -numerator : numerator, denominator }));
         }
         if (name === "abs")
-            return this.record(name, this.options.domain === "number" ? finite(Math.abs(number(args[0]))) : this.fit(integer(args[0]) < 0n ? -integer(args[0]) : integer(args[0])));
+            return this.record(name, this.options.domain === "number" ? finite(Math.abs(number(args[0]))) : this.fit(integer(args[0]) < 0n ? -integer(args[0]) : integer(args[0]), context));
         if (this.options.domain === "number")
             throw new NumericError("TYPE_MISMATCH", `${name} requires an exact integer domain`);
         if (name === "gcd")
-            return this.record(name, this.fit(gcd(integer(args[0]), integer(args[1]))));
+            return this.record(name, this.fit(gcd(integer(args[0]), integer(args[1])), context));
         if (name === "div") {
             // C and x86 div/idiv semantics: the quotient truncates toward zero, matching the sign rule of '%'.
-            if (this.options.domain === "bitvector")
+            if (this.options.domain === "bitvector" && context !== "parameter")
                 throw new NumericError("TYPE_MISMATCH", "Bitvector arithmetic requires an explicit integer interpretation");
             if (this.options.domain === "fixed_width_integer") {
-                this.bits(args[0]);
-                this.bits(args[1]);
+                this.bits(args[0], context);
+                this.bits(args[1], context);
             }
             const a = integer(args[0]), b = integer(args[1]);
             if (b === 0n)
                 throw new NumericError("DIVIDE_BY_ZERO", "Divisor must not be zero");
-            return this.record(name, this.fit(a / b));
+            return this.record(name, this.fit(a / b, context));
         }
         if (name === "sext" || name === "zext") {
             // C-style casts on the low `bits` bits: sext(x, 8) is (int8_t)x, zext(x, 16) is (uint16_t)x.
@@ -517,16 +526,16 @@ class Evaluator {
             const low = rawBits(input, bits);
             if (input !== low && input !== interpretBits(low, bits, true))
                 this.discard(name);
-            if (this.options.domain === "bitvector" && bits > this.options.width && rawBits(low, this.options.width) !== low) {
+            if (this.options.domain === "bitvector" && context !== "parameter" && bits > this.options.width && rawBits(low, this.options.width) !== low) {
                 this.discard(name);
             }
-            return this.record(name, this.fit(name === "sext" ? interpretBits(low, bits, true) : low));
+            return this.record(name, this.fit(name === "sext" ? interpretBits(low, bits, true) : low, context));
         }
         if (name === "mask") {
             const start = count(args[0]), length = count(args[1]);
             if (length < 1 || (this.options.width !== undefined && start + length > this.options.width))
                 throw new NumericError("INVALID_SLICE", "Mask slice is outside width");
-            return this.record(name, this.fromBits((modulus(length) - 1n) << BigInt(start)));
+            return this.record(name, this.fromBits((modulus(length) - 1n) << BigInt(start), context));
         }
         if (name === "popcount" || name === "bit_length") {
             const bits = this.bits(args[0]);
@@ -534,7 +543,7 @@ class Evaluator {
                 throw new NumericError("INVALID_DOMAIN", `${name} requires a nonnegative value or explicit width`);
             const binary = bits.toString(2);
             const result = name === "popcount" ? [...binary].filter((x) => x === "1").length : bits === 0n ? 0 : binary.length;
-            return this.record(name, this.fit(BigInt(result)));
+            return this.record(name, this.fit(BigInt(result), context));
         }
         const bitWidth = this.options.width;
         if (bitWidth === undefined)
@@ -602,8 +611,11 @@ function render(result, evaluator, ast, options) {
             ...(evaluator.underflowResult ? { underflow } : {}) };
     }
     if (result.type === "fraction") {
-        if (domain === "decimal")
-            return { ...formatDecimal(result.value, options.precision, options.rounding), ...details };
+        if (domain === "decimal") {
+            const decimal = formatDecimal(result.value, options.precision, options.rounding);
+            const warnings = [...evaluator.warnings, ...(decimal.warnings ?? [])];
+            return { ...decimal, ...details, ...(warnings.length ? { warnings } : {}) };
+        }
         const rational = rationalResult(result.value);
         return { ...rational, value: rational.text, ...details };
     }
@@ -704,29 +716,36 @@ function evaluateWordStep(step, options, bindings, types) {
     const literal = (text) => ({
         type: "literal", text: /^[+-]0[xXbBoO]/.test(text) ? parseInteger(text).toString() : text
     });
-    let ast;
     if (step.op === "cast") {
         const source = typeOf(step.from);
         const input = integer(bindings.get(step.from));
-        const truncate = step.mode === "truncate";
-        if (truncate && width >= source.width)
-            throw new NumericError("INVALID_CAST", "Truncation requires a smaller target width");
-        const policy = truncate ? "wrap" : step.mode === "value" ? options.overflow ?? "error" : "error";
-        const cast = fixedWidthConvert(input.toString(), source.width, source.signed, width, signed, step.mode === "truncate" ? "value" : step.mode, policy);
-        const value = { type: "integer", value: BigInt(cast.value.decimal) };
         const evaluator = new Evaluator(local);
-        evaluator.overflowed = cast.overflowed;
-        if (cast.overflowed)
-            evaluator.warnings.add("Cast overflow handled with " + policy);
-        if (truncate && (rawBits(input, source.width) >> BigInt(width)) !== 0n) {
-            evaluator.bitsDiscarded = evaluator.informationLoss = true;
-            evaluator.warnings.add("Truncation discarded nonzero high bits");
+        let result;
+        if (step.mode === "truncate") {
+            if (width >= source.width)
+                throw new NumericError("INVALID_CAST", "Truncation requires a smaller target width");
+            const sourceBits = rawBits(input, source.width);
+            result = interpretBits(rawBits(sourceBits, width), width, signed);
+            if ((sourceBits >> BigInt(width)) !== 0n) {
+                evaluator.bitsDiscarded = evaluator.informationLoss = true;
+                evaluator.warnings.add("Truncation discarded nonzero high bits");
+            }
         }
+        else {
+            const policy = step.mode === "value" ? options.overflow ?? "error" : "error";
+            const cast = fixedWidthConvert(input.toString(), source.width, source.signed, width, signed, step.mode, policy);
+            result = BigInt(cast.value.decimal);
+            evaluator.overflowed = cast.overflowed;
+            if (cast.overflowed)
+                evaluator.warnings.add("Cast overflow handled with " + policy);
+        }
+        const value = { type: "integer", value: result };
         if (local.trace)
-            evaluator.intermediates.push({ operation: step.mode, value: cast.value.decimal });
-        ast = { type: "call", name: step.mode, args: [variable(step.from)] };
+            evaluator.intermediates.push({ operation: step.mode, value: result.toString() });
+        const ast = { type: "call", name: step.mode, args: [variable(step.from)] };
         return { ast, value, evaluator, local };
     }
+    let ast;
     if (step.op === "input") {
         if (types.has(step.value))
             throw new NumericError("INVALID_CAST", "Use cast to convert a previous step");

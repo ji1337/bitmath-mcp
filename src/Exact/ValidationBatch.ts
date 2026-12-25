@@ -55,7 +55,8 @@ export function registerValidationBatch(add: ToolAdder, invoke: Invoke) {
             const { warnings, informationLoss, overflowed, rounded, inputValidation, exact } = result;
             if (output === "compact") {
                 const validation = inputValidation as Record<string, unknown> | undefined;
-                const evidence = validation && (validation.declaredSource || validation.defaults || validation.derived || validation.unchecked);
+                const evidence = validation && (validation.declaredSource || validation.defaults || validation.derived ||
+                    validation.unchecked || validation.rangesChecked === false);
                 const diagnostics = warnings || informationLoss || overflowed || rounded || evidence || exact === false;
                 if (valid && !diagnostics) return { index, ok: true, valid, omit: true };
                 const failedFields = Array.isArray(result.fields)

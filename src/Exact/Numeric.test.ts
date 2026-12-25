@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitValue, formatBits, parseInteger, rawBits, requireInRange } from "./Numeric.js";
+import { fitValue, formatBits, MAX_EXACT_BITS, parseInteger, rawBits, requireInRange, scaleBinary } from "./Numeric.js";
 
 describe("exact numeric foundations", () => {
     it("bounds both parser work and the error text for invalid integer strings", () => {
@@ -10,6 +10,21 @@ describe("exact numeric foundations", () => {
         expect(parseInteger("0xffff_ffff_ffff_ffff")).toBe(18446744073709551615n);
         expect(parseInteger("-0b1_0000")).toBe(-16n);
         expect(() => parseInteger("1.5")).toThrow("Invalid integer");
+    });
+
+    it("counts binary digits independently of valid digit separators", () => {
+        const bits = MAX_EXACT_BITS - 1;
+        expect(parseInteger("-0b1" + "_0".repeat(bits))).toBe(-(1n << BigInt(bits)));
+        expect(() => parseInteger("0b1" + "0".repeat(MAX_EXACT_BITS)))
+            .toThrow(expect.objectContaining({ code: "INTEGER_TOO_LARGE" }));
+    });
+
+    it("rounds binary scaling only once at the subnormal boundary", () => {
+        const justAboveHalf = 0.5 + Number.EPSILON / 2;
+        expect(scaleBinary(0.5, -1074)).toBe(0);
+        expect(scaleBinary(justAboveHalf, -1074)).toBe(Number.MIN_VALUE);
+        expect(scaleBinary(-justAboveHalf, -1074)).toBe(-Number.MIN_VALUE);
+        expect(scaleBinary(4 * justAboveHalf, -1076)).toBe(Number.MIN_VALUE);
     });
 
     it("rejects input values outside their declared signedness and width", () => {

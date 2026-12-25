@@ -62,6 +62,17 @@ function encodeMagnitude(numerator, denominator, { exponentBits, fractionBits })
         return undefined;
     return { field, fraction: significand & (implicit - 1n), rounded: remainder !== 0n };
 }
+// The denominator must be positive. Rounding can produce a signed zero or infinity.
+export function rationalToBinary64(numerator, denominator) {
+    const negative = numerator < 0n;
+    const encoded = encodeMagnitude(negative ? -numerator : numerator, denominator, LAYOUTS.f64);
+    if (encoded === undefined)
+        return negative ? -Infinity : Infinity;
+    const sign = negative ? 1n << 63n : 0n;
+    const view = new DataView(new ArrayBuffer(8));
+    view.setBigUint64(0, sign | (encoded.field << 52n) | encoded.fraction);
+    return view.getFloat64(0);
+}
 function describe(format, negative, field, fraction) {
     const { exponentBits, fractionBits } = LAYOUTS[format];
     const bias = 2 ** (exponentBits - 1) - 1, maxField = (1n << BigInt(exponentBits)) - 1n, total = 1 + exponentBits + fractionBits;
@@ -83,13 +94,24 @@ function describe(format, negative, field, fraction) {
         ...(field === 0n && fraction === 0n ? { negativeZero: negative } : {}),
         decimal: sign + roundTripDecimal(format, magnitude, field, fraction), ...fields, exponent, bits: formatBits(bits, total) };
 }
-// Shortest digits for binary64 (Number#toString); otherwise the fewest toPrecision digits that re-encode to the same bits.
+// Use the fewest significant digits that round to the same bits.
 function roundTripDecimal(format, magnitude, field, fraction) {
     if (format === "f64" || magnitude === 0)
         return String(magnitude);
+    function encode(text) {
+        const parsed = parseDecimal(text);
+        return parsed.special === undefined ? encodeMagnitude(parsed.numerator, parsed.denominator, LAYOUTS[format]) : undefined;
+    }
     for (let digits = 1; digits <= 17; digits++) {
-        const text = magnitude.toPrecision(digits), parsed = parseDecimal(text);
-        const encoded = parsed.special === undefined ? encodeMagnitude(parsed.numerator, parsed.denominator, LAYOUTS[format]) : undefined;
+        let text = magnitude.toPrecision(digits);
+        let encoded = encode(text);
+        // At a normal power of two, the upper rounding interval can be twice as wide.
+        if (field > 1n && fraction === 0n && encoded && encoded.field < field) {
+            const [mantissa, exponent] = magnitude.toExponential(digits - 1).split("e");
+            const next = BigInt(mantissa.replace(".", "")) + 1n;
+            text = Number(`${next}e${Number(exponent) - digits + 1}`).toPrecision(digits);
+            encoded = encode(text);
+        }
         if (encoded?.field === field && encoded.fraction === fraction) {
             const [mantissa, exponent] = text.split("e");
             const trimmed = mantissa.includes(".") ? mantissa.replace(/\.?0+$/, "") : mantissa;

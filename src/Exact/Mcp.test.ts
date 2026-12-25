@@ -217,6 +217,16 @@ describe("MCP exact tools", () => {
                 { index: 4, error: { code: "MISSING_FACTS" } }] });
     });
 
+    it("keeps unchecked structure bounds visible for aligned fields in compact batches", async () => {
+        const client = await connectedClient();
+        const args = { offset: 4, size: 8, alignment: 4, validate: true };
+        const result = await client.callTool({ name: "validate_batch", arguments: { output: "compact", items: [
+            { tool: "field_extent", args }, { tool: "field_extent", args: { ...args, structureSize: 12 } }
+        ] } });
+        expect(result.structuredContent).toMatchObject({ valid: true, passed: 2,
+            results: [{ index: 0, inputValidation: { rangesChecked: false, unchecked: ["structureSize"] } }] });
+    });
+
     it("keeps symbolic proofs opt-in and distinguishes unknown from a counterexample", async () => {
         const name = "expression_equivalence";
         const defaults = await connectedClient("default");
@@ -243,6 +253,17 @@ describe("MCP exact tools", () => {
         expect(await errorOf(client, name, { ...options, left: "x", right: "x", overflow: "saturate" }))
             .toMatchObject({ code: "INVALID_ARGUMENTS" });
         expect(await errorOf(client, name, { ...options, left: "x +", right: "x" })).toMatchObject({ code: "INVALID_EXPRESSION" });
+    });
+
+    it("continues native verification when the internal difference exceeds the input depth limit", async () => {
+        const client = await connectedClient("symbolic");
+        let left = "x";
+        for (let i = 0; i < 32; i++) left = "~(" + left + " >> " + (i === 0 ? 1 : 0) + ")";
+        const args = { width: 32, signed: false, overflow: "wrap", maxCases: 32, solver: "native", left, right: "x >> 1" };
+        const result = await client.callTool({ name: "expression_equivalence", arguments: args });
+        expect(result.structuredContent).toMatchObject({ status: "verified", equivalent: true });
+        expect(await errorOf(client, "expression_equivalence", { ...args, left: "~(" + left + ")" }))
+            .toMatchObject({ code: "EXPRESSION_TOO_COMPLEX" });
     });
 
     it("preserves proof limits, counterexamples and caller declarations in compact symbolic results", async () => {
@@ -303,6 +324,40 @@ describe("MCP exact tools", () => {
         } else {
             expect(await errorOf(client, name, { ...args, solver: "z3" })).toMatchObject({ code: "SOLVER_UNAVAILABLE" });
         }
+    });
+
+    it("rejects line splices before removing comments and accepts a void parameter list", async () => {
+        const client = await connectedClient("symbolic");
+        const simplify = async (expression: string, syntax: string) => (await client.callTool({
+            name: "expression_simplify", arguments: { expression, syntax, width: 32, signed: false, overflow: "wrap" }
+        })).structuredContent;
+        for (const syntax of ["c_uint32", "hexrays"]) {
+            for (const newline of ["\n", "\r\n"]) {
+                const source = "uint32_t f(uint32_t x) { uint32_t y; y = x; // " + "\\" + newline + "y = 0; return y ^ 0; }";
+                expect(await simplify(source, syntax)).toMatchObject({ status: "unsupported", verified: false });
+            }
+        }
+        expect(await simplify("uint32_t f(void) { uint32_t y = 1U; return y; }", "c_uint32"))
+            .toMatchObject({ verified: true, expression: "1", parameters: [] });
+    });
+
+    it("checks typed constant counts, negative rotations and widened bit tests in Hex-Rays", async () => {
+        const client = await connectedClient("symbolic");
+        const run = async (body: string, width = 64) => {
+            const word = "uint" + width + "_t";
+            return (await client.callTool({ name: "expression_simplify", arguments: {
+                width, signed: false, overflow: "wrap", syntax: "hexrays",
+                expression: word + " f(" + word + " x) { " + body + " }"
+            } })).structuredContent;
+        };
+        expect(await run("x >>= (unsigned int)1; return x;")).toMatchObject({ expression: "(x >> 1)" });
+        expect(await run("return __ROL4__(x, -1) ^ __ROR4__(x, 1);", 32)).toMatchObject({ verified: true, expression: "0" });
+        expect(await run("return __ROR4__(LODWORD(x), (int)1) ^ __ROR4__(LODWORD(x), 1);"))
+            .toMatchObject({ verified: true, expression: "0" });
+        expect(await run("return ((LODWORD(x) & 1) == 0ULL) ^ ((LODWORD(x) & 1) == 0);"))
+            .toMatchObject({ verified: true, expression: "0" });
+        for (const count of ["-1", "(unsigned int)-1", "(int)64"])
+            expect(await run("return x >> " + count + ";")).toMatchObject({ status: "unsupported", verified: false });
     });
 
     it("scopes Hex-Rays proofs to return bits and records excluded writes", async () => {
@@ -880,6 +935,7 @@ describe("MCP exact tools", () => {
         }
         expect(await fail({ expression: "a" })).toMatchObject({ code: "INVALID_ARGUMENTS" });
         expect(await fail({ op: "not", left: "a", right: 1 })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        expect((await fail({ op: "add", left: "a", right: 1, width: 8 })).message).toBe("steps.1: Unknown argument 'width'");
         expect(await fail({ op: "not", left: "a" }, { width: 8 })).toMatchObject({ code: "INVALID_ARGUMENTS" });
         expect(await fail({ op: "not", left: "a" }, { domain: "bigint" })).toMatchObject({ code: "INVALID_ARGUMENTS" });
     });

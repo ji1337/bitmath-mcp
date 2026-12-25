@@ -19,11 +19,16 @@ export function binomialPmf(trials, successes, probabilityText) {
 export function normalProbability(operation, x, mean = 0, standardDeviation = 1) {
     if (![x, mean, standardDeviation].every(Number.isFinite) || standardDeviation <= 0)
         throw new NumericError("INVALID_DISTRIBUTION", "Normal parameters must be finite and standard deviation positive");
-    const z = (x - mean) / standardDeviation;
+    const difference = x - mean;
+    const z = Number.isFinite(difference) ? difference / standardDeviation : x / standardDeviation - mean / standardDeviation;
     if (!Number.isFinite(z))
         throw new NumericError("NON_FINITE", "Standardized value is not finite");
     if (operation === "pdf") {
-        const value = Math.exp(-z * z / 2) / (standardDeviation * Math.sqrt(2 * Math.PI));
+        const logKernel = -z * z / 2;
+        // A small deviation can bring an underflowing kernel back into range.
+        const value = logKernel < -700 && standardDeviation < 1
+            ? Math.exp(logKernel - Math.log(standardDeviation) - Math.log(2 * Math.PI) / 2)
+            : (Math.exp(logKernel) / Math.sqrt(2 * Math.PI)) / standardDeviation;
         return { kind: "number", exact: false, precision: "binary64", distribution: "normal", operation, value: requireFinite(value, "Normal density") };
     }
     // Abramowitz-Stegun 26.2.17; absolute approximation error below 7.5e-8.

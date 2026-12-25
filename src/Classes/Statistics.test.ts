@@ -24,6 +24,11 @@ describe("Statistics", () => {
             expect(result).toBe(2.5);
         });
 
+        it("preserves a small term when large terms cancel", () => {
+            const large = 2 ** 52;
+            expect(Statistics.mean([large, 0.5, -large])).toBe(1 / 6);
+        });
+
         it("should calculate the mean of a single number", () => {
             const result = Statistics.mean([42]);
             expect(result).toBe(42);

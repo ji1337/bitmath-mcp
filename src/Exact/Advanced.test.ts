@@ -10,6 +10,13 @@ describe("approximate advanced numerical domains", () => {
         expect(roots.kind).toBe("complex_roots"); expect(roots.values[0].real).toBeCloseTo(1); expect(roots.values[0].imaginary).toBeCloseTo(0);
         expect(() => complexCalculate("divide", [1, 0], [0, 0])).toThrow("must not be zero");
     });
+    it("retains finite complex results for large powers and operands", () => {
+        expect(complexCalculate("power", [0, 1], undefined, 1e15)).toMatchObject({ real: 1, imaginary: 0 });
+        expect(complexCalculate("divide", [1.7e308, 1.7e308], [1, 1])).toMatchObject({ real: 1.7e308, imaginary: 0 });
+        expect(complexCalculate("log", [1.5e308, 1.5e308])).toMatchObject({
+            real: expect.closeTo(709.9482473405542, 10), imaginary: Math.PI / 4
+        });
+    });
     it("keeps vector and matrix dimensions explicit", () => {
         expect(vectorCalculate("dot", [1, 2, 3], [4, 5, 6])).toMatchObject({ value: 32 });
         expect(vectorCalculate("cross", [1, 0, 0], [0, 1, 0])).toMatchObject({ value: [0, 0, 1], dimensions: 3 });
@@ -19,6 +26,7 @@ describe("approximate advanced numerical domains", () => {
         expect(matrixCalculate("solve", [[2, 0], [0, 4]], undefined, [6, 8])).toMatchObject({ value: [3, 2], residualNorm: 0 });
         expect(() => matrixCalculate("multiply", [[1, 2]], [[1, 2]])).toThrow("Inner matrix dimensions");
         expect(matrixCalculate("multiply", [[1e10]], [[1e10]])).toMatchObject({ value: [[1e20]] });
+        expect(matrixCalculate("multiply", [[1e16, 1, -1e16]], [[1], [1], [1]])).toMatchObject({ value: [[1]] });
         expect(() => matrixCalculate("multiply", [[1e200]], [[1e200]])).toThrow("not finite");
     });
     it("does not mutate inputs and marks approximate statistics", () => {
@@ -30,6 +38,14 @@ describe("approximate advanced numerical domains", () => {
         expect(statisticsCalculate("variance", [1e308, 1e308])).toMatchObject({ value: 0 });
         expect(values).toEqual([1, 2, 3, 4]);
         expect(() => statisticsCalculate("correlation", [1, 1], [2, 3])).toThrow("constant");
+    });
+    it("retains covariance after cancellation of larger products", () => {
+        const n = 100000000;
+        expect(statisticsCalculate("covariance", [n, n + 1, -n, -n - 1], [n + 2, -n - 1, -n - 2, n + 1]))
+            .toMatchObject({ value: -0.5 });
+        const large = 1e200;
+        expect(statisticsCalculate("covariance", [large, large, -large, -large, 1, -1], [large, -large, -large, large, 1, -1]))
+            .toMatchObject({ value: 1 / 3 });
     });
     it("covers the legacy aggregates with compensated summation", () => {
         expect(statisticsCalculate("sum", [1e16, 1, -1e16])).toMatchObject({ value: 1 });

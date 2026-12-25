@@ -475,6 +475,42 @@ describe("typed expression evaluation", () => {
         expect(() => evaluateExpression("3 ** 9000", { domain: "bigint" })).toThrow(/Exponent/);
         expect(() => evaluateExpression("3 ** -1", options)).toThrow(/nonnegative/);
     });
+    it("evaluates computed counts and wrapping exponents independently of the result width", () => {
+        const options = { domain: "fixed_width_integer", signed: false, width: 3, overflow: "wrap" } as const;
+        expect(evaluateExpression({
+            count: "4 + 4",
+            power: "2 ** (4 + 4)",
+            namedPower: "2 ** count",
+            shifted: "1 >> (1 << 3)",
+            rotated: "rol(1, 4 + 4)",
+            extended: "zext(1, 4 + 4)"
+        }, options)).toMatchObject({ results: {
+            count: { value: { decimal: "0" }, overflowed: true },
+            power: { value: { decimal: "0" } },
+            namedPower: { value: { decimal: "1" } },
+            shifted: { value: { decimal: "0" }, overflowed: false },
+            rotated: { value: { decimal: "4" }, overflowed: false },
+            extended: { value: { decimal: "1" }, overflowed: false }
+        } });
+        expect(evaluateExpression("1 >> (4 + 4)", { ...options, overflow: "error" }))
+            .toMatchObject({ value: { decimal: "0" }, overflowed: false });
+        expect(evaluateExpression("mask(0, 4 - 1)", { domain: "bitvector", width: 3 }))
+            .toMatchObject({ bits: { binary: "0b111" } });
+    });
+    it("reports the bits discarded by truncation without treating signedness as overflow", () => {
+        const result = evaluateExpression([
+            { name: "source", op: "input", value: "0xff", width: 16, signed: false },
+            { name: "negative", op: "input", value: "-1", width: 16, signed: true },
+            { name: "clean", op: "cast", from: "source", mode: "truncate", width: 8, signed: true },
+            { name: "loss", op: "cast", from: "negative", mode: "truncate", width: 8, signed: true }
+        ], { domain: "fixed_width_integer" });
+        expect(result).toMatchObject({ results: {
+            clean: { value: { decimal: "-1" }, bits: { hexadecimal: "0xff" }, overflowed: false },
+            loss: { value: { decimal: "-1" }, overflowed: false, bitsDiscarded: true, informationLoss: true,
+                warnings: ["Truncation discarded nonzero high bits"] }
+        } });
+        expect(result).not.toHaveProperty("results.clean.informationLoss");
+    });
     it("preserves unary operands in a traced power", () => {
         const traced = evaluateExpression("(-2) ** 2", { domain: "bigint", trace: true });
         expect(traced).toMatchObject({ parsed: "((-2) ** 2)", value: { decimal: "4" } });
@@ -489,6 +525,15 @@ describe("typed expression evaluation", () => {
         expect(evaluateExpression({ a: "2 ** 60", b: "a + 0.10e1" }, { domain: "number", precisionLoss: "error" }))
             .toMatchObject({ results: { b: { exact: false } } });
     });
+    it("selects the correct signed zero in binary64 min and max regardless of operand order", () => {
+        expect(evaluateExpression({
+            minimum: "atan2(min(0, -0), -1)", reverseMinimum: "atan2(min(-0, 0), -1)",
+            maximum: "atan2(max(-0, 0), -1)", reverseMaximum: "atan2(max(0, -0), -1)"
+        }, { domain: "number" })).toMatchObject({ results: {
+            minimum: { value: -Math.PI }, reverseMinimum: { value: -Math.PI },
+            maximum: { value: Math.PI }, reverseMaximum: { value: Math.PI }
+        } });
+    });
     it("keeps fractions exact through comparisons, powers and decimal display rounding", () => {
         expect(evaluateExpression({ a: "1/3 + 1/7", b: "max(a, 0.1) > 1/3", c: "2 ** -3" }, { domain: "rational" }))
             .toMatchObject({ results: { a: { value: "10/21" }, b: { value: true }, c: { value: "1/8" } } });
@@ -496,6 +541,8 @@ describe("typed expression evaluation", () => {
         expect(evaluateExpression(steps, { domain: "decimal", precision: 2 }))
             .toMatchObject({ results: { a: { value: "0.33", rounded: true }, b: { value: "1.00", exact: true } } });
         expect(evaluateExpression(steps, { domain: "decimal" }, ["b"])).toMatchObject({ results: { b: { value: "1" } } });
+        expect(evaluateExpression("01/3", { domain: "decimal", precision: 2 }))
+            .toMatchObject({ value: "0.33", warnings: [expect.stringContaining("Leading-zero"), expect.stringContaining("Rounded")] });
         expect(() => evaluateExpression("1/3", { domain: "decimal" })).toThrow("Repeating decimal");
         expect(() => evaluateExpression("1 | 2", { domain: "rational" })).toThrow("integer operands");
     });

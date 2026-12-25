@@ -82,17 +82,23 @@ export function fileRva(
     if ([value, sectionRva, sectionFileOffset].some((entry) => entry < 0n) || sectionRawSize <= 0n) {
         throw new NumericError("INVALID_SECTION", "Section values must be nonnegative and raw size positive");
     }
-    const kinds = direction === "file_offset_to_rva" ? location("file_offset", "relative_virtual_address", valueKind)
+    const toRva = direction === "file_offset_to_rva";
+    const kinds = toRva ? location("file_offset", "relative_virtual_address", valueKind)
         : location("relative_virtual_address", "file_offset", valueKind);
-    const sourceStart = direction === "file_offset_to_rva" ? sectionFileOffset : sectionRva;
-    const targetStart = direction === "file_offset_to_rva" ? sectionRva : sectionFileOffset;
+    requireInRange(sectionRva, 32, false);
+    requireInRange(sectionFileOffset, 32, false);
+    requireInRange(sectionRawSize, 32, false);
+    if (!toRva) requireInRange(value, 32, false);
+    const sourceStart = toRva ? sectionFileOffset : sectionRva;
+    const targetStart = toRva ? sectionRva : sectionFileOffset;
     const delta = value - sourceStart;
     if (delta < 0n || delta >= sectionRawSize) {
         throw new NumericError("UNMAPPED_OFFSET", "Value is outside the section's file-backed range");
     }
+    const target = targetStart + delta;
     return { kind: "address", ...kinds, direction,
         inputKinds: { value: kinds.inputKind, sectionRva: "relative_virtual_address", sectionFileOffset: "file_offset", sectionRawSize: "byte_size" },
-        value: formatInteger(requireResultSize(targetStart + delta)) };
+        value: formatInteger(toRva ? requireInRange(target, 32, false) : target) };
 }
 
 export function alignAddress(valueText: string, alignmentText: string, direction: "up" | "down", addressWidth: number) {

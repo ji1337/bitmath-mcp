@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { floatDecode, floatEncode, floatScan, floatUlp } from "./FloatBits.js";
+import { floatDecode, floatEncode, floatScan, floatUlp, rationalToBinary64 } from "./FloatBits.js";
 
 const f32 = new Float32Array(1), u32 = new Uint32Array(f32.buffer);
 const f64 = new Float64Array(1), u64 = new BigUint64Array(f64.buffer);
@@ -67,6 +67,24 @@ describe("IEEE 754 bit patterns", () => {
         expect(floatDecode("f32", "0x00000001")).toMatchObject({ class: "subnormal", decimal: "1e-45" });
         expect(floatDecode("bf16", "0x3f80")).toMatchObject({ decimal: "1" });
         expect(() => floatDecode("f16", "0x10000")).toThrow("does not fit");
+    });
+
+    it("uses the shorter round-trip decimal on the wider side of a power of two", () => {
+        const bf16 = floatDecode("bf16", "0x0400");
+        expect(bf16.decimal).toBe("1.51e-36");
+        expect(floatEncode("bf16", bf16.decimal).bits).toEqual(bf16.bits);
+
+        const f32 = floatDecode("f32", "0x0f800000");
+        expect(f32.decimal).toBe("1.2621775e-29");
+        expect(nativeF32(Number(f32.decimal))).toBe(0x0f800000n);
+    });
+
+    it("converts exact rational values directly to binary64", () => {
+        expect(rationalToBinary64((1n << 53n) + 1n, 1n)).toBe(2 ** 53);
+        expect(rationalToBinary64((1n << 53n) + 3n, 1n)).toBe(2 ** 53 + 4);
+        expect(rationalToBinary64(-1n, 1n << 1075n)).toBe(-0);
+        expect(rationalToBinary64(3n, 1n << 1075n)).toBe(2 * Number.MIN_VALUE);
+        expect(rationalToBinary64(1n << 1024n, 1n)).toBe(Infinity);
     });
 
     it("encodes with round-to-nearest-even and reports rounding", () => {

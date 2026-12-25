@@ -1,4 +1,5 @@
-import { NumericError, requireFinite } from "./Numeric.js";
+import { binaryUnits, NumericError, requireFinite, scaledInteger, UNIT_EXPONENT } from "./Numeric.js";
+import { rationalToBinary64 } from "./FloatBits.js";
 function validate(value) {
     if (!Array.isArray(value) || value.length !== 2 || !value.every(Number.isFinite))
         throw new NumericError("INVALID_COMPLEX", "Complex value must be [finite real, finite imaginary]");
@@ -6,6 +7,41 @@ function validate(value) {
 }
 function result(real, imaginary) {
     return { kind: "complex", exact: false, precision: "binary64", real: requireFinite(real, "Complex real part"), imaginary: requireFinite(imaginary, "Complex imaginary part") };
+}
+function multiply([ar, ai], [br, bi]) {
+    const [a, b, c, d] = [ar, ai, br, bi].map(binaryUnits);
+    return [
+        requireFinite(scaledInteger(a * c - b * d, 2 * UNIT_EXPONENT), "Complex real part"),
+        requireFinite(scaledInteger(a * d + b * c, 2 * UNIT_EXPONENT), "Complex imaginary part")
+    ];
+}
+function divide([ar, ai], [br, bi]) {
+    if (br === 0 && bi === 0)
+        throw new NumericError("DIVIDE_BY_ZERO", "Complex divisor must not be zero");
+    const [a, b, c, d] = [ar, ai, br, bi].map(binaryUnits);
+    const denominator = c * c + d * d;
+    return [
+        requireFinite(rationalToBinary64(a * c + b * d, denominator), "Complex real part"),
+        requireFinite(rationalToBinary64(b * c - a * d, denominator), "Complex imaginary part")
+    ];
+}
+function integerPower(value, exponent) {
+    if (exponent === 0)
+        return [1, 0];
+    let factor = exponent < 0 ? divide([1, 0], value) : value;
+    let power = [1, 0];
+    for (let remaining = Math.abs(exponent); remaining >= 1;) {
+        if (remaining % 2 === 1)
+            power = multiply(power, factor);
+        remaining = Math.floor(remaining / 2);
+        if (remaining >= 1)
+            factor = multiply(factor, factor);
+    }
+    return power;
+}
+function logMagnitude(real, imaginary) {
+    const scale = Math.max(Math.abs(real), Math.abs(imaginary));
+    return Math.log(scale) + Math.log(Math.hypot(real / scale, imaginary / scale));
 }
 export function complexCalculate(operation, leftInput, rightInput, exponent) {
     const [ar, ai] = validate(leftInput);
@@ -20,7 +56,7 @@ export function complexCalculate(operation, leftInput, rightInput, exponent) {
     if (operation === "log") {
         if (ar === 0 && ai === 0)
             throw new NumericError("INVALID_DOMAIN", "Complex logarithm is undefined at zero");
-        return result(Math.log(Math.hypot(ar, ai)), Math.atan2(ai, ar));
+        return result(logMagnitude(ar, ai), Math.atan2(ai, ar));
     }
     if (operation === "sin")
         return result(Math.sin(ar) * Math.cosh(ai), Math.cos(ar) * Math.sinh(ai));
@@ -32,13 +68,18 @@ export function complexCalculate(operation, leftInput, rightInput, exponent) {
         if (operation === "roots") {
             if (!Number.isInteger(exponent) || exponent < 1 || exponent > 32)
                 throw new NumericError("INVALID_EXPONENT", "Root degree must be an integer from 1 to 32");
-            const magnitude = Math.hypot(ar, ai) ** (1 / exponent), angle = Math.atan2(ai, ar);
+            const norm = Math.hypot(ar, ai), angle = Math.atan2(ai, ar);
+            const magnitude = Number.isFinite(norm) ? norm ** (1 / exponent) : Math.exp(logMagnitude(ar, ai) / exponent);
             return { kind: "complex_roots", exact: false, precision: "binary64", degree: exponent,
-                values: Array.from({ length: exponent }, (_, index) => result(magnitude * Math.cos((angle + 2 * Math.PI * index) / exponent), magnitude * Math.sin((angle + 2 * Math.PI * index) / exponent))) };
+                values: exponent === 1 ? [result(ar, ai)] : Array.from({ length: exponent }, (_, index) => result(magnitude * Math.cos((angle + 2 * Math.PI * index) / exponent), magnitude * Math.sin((angle + 2 * Math.PI * index) / exponent))) };
         }
         if (ar === 0 && ai === 0 && exponent < 0)
             throw new NumericError("DIVIDE_BY_ZERO", "Zero cannot be raised to a negative power");
-        const magnitude = Math.hypot(ar, ai) ** exponent, angle = Math.atan2(ai, ar) * exponent;
+        if (Number.isInteger(exponent))
+            return result(...integerPower([ar, ai], exponent));
+        const norm = Math.hypot(ar, ai);
+        const magnitude = Number.isFinite(norm) ? norm ** exponent : Math.exp(logMagnitude(ar, ai) * exponent);
+        const angle = Math.atan2(ai, ar) * exponent;
         return result(magnitude * Math.cos(angle), magnitude * Math.sin(angle));
     }
     if (rightInput === undefined)
@@ -49,12 +90,8 @@ export function complexCalculate(operation, leftInput, rightInput, exponent) {
     if (operation === "subtract")
         return result(ar - br, ai - bi);
     if (operation === "multiply")
-        return result(ar * br - ai * bi, ar * bi + ai * br);
-    const scale = Math.max(Math.abs(br), Math.abs(bi));
-    if (scale === 0)
-        throw new NumericError("DIVIDE_BY_ZERO", "Complex divisor must not be zero");
-    const r = br / scale, i = bi / scale, denominator = r * r + i * i;
-    return result(((ar / scale) * r + (ai / scale) * i) / denominator, ((ai / scale) * r - (ar / scale) * i) / denominator);
+        return result(...multiply([ar, ai], [br, bi]));
+    return result(...divide([ar, ai], [br, bi]));
 }
 function finiteMagnitude(real, imaginary) {
     const value = Math.hypot(real, imaginary);

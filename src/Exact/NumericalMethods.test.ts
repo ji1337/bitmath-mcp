@@ -9,6 +9,16 @@ describe("bounded approximate numerical methods", () => {
         expect(polynomialRoots([0, 2, -4])).toMatchObject({ degree: 1, roots: [{ real: 2, imaginary: 0 }] });
         expect(() => polynomialRoots([0, 0, 5])).toThrow("no unique roots");
     });
+    it("keeps distinct roots when the two discriminant products round together", () => {
+        expect(polynomialRoots([1, 100000001, 2500000050000000])).toMatchObject({
+            discriminant: 1, roots: [{ real: -50000001, imaginary: 0 }, { real: -50000000, imaginary: 0 }]
+        });
+    });
+    it("preserves a subnormal root just above the rounding midpoint", () => {
+        expect(polynomialRoots([1, 1.9999999999999998, Number.MIN_VALUE])).toMatchObject({
+            roots: [{ real: -1.9999999999999998, imaginary: 0 }, { real: -Number.MIN_VALUE, imaginary: 0 }]
+        });
+    });
     it("reports convergence and failure for bisection", () => {
         const result = numericalRoot("x ** 2 - 2", 1, 2);
         expect(result.converged).toBe(true); expect(result.value).toBeCloseTo(Math.sqrt(2), 8);
@@ -43,6 +53,10 @@ describe("bounded approximate numerical methods", () => {
         expect(integral.value).toBeCloseTo(1 / 3, 8); expect(integral.converged).toBe(true);
         const derivative = numericalDifferentiate("x ** 2", 3);
         expect(derivative.value).toBeCloseTo(6, 6); expect(derivative.converged).toBe(true);
+        expect(numericalDifferentiate("x", 1e9)).toMatchObject({ value: 1, errorEstimate: 0, converged: true });
+        expect(numericalDifferentiate("(x - 1) ** 2", 1, 3e-16, 1e-20)).toMatchObject({
+            value: expect.closeTo(0, 20), converged: true
+        });
         expect(() => numericalDifferentiate("x", 1e12, 1e-5)).toThrow("too small");
         expect(numericalIntegrate("x ** 10", 0, 100).value / (100 ** 11 / 11)).toBeCloseTo(1, 6);
     });

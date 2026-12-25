@@ -1,6 +1,6 @@
 {
   "name": "bitmath-mcp",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "main": "build/index.js",
   "bin": {
     "bitmath-mcp": "build/index.js",

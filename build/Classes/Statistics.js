@@ -1,3 +1,4 @@
+import { Arithmetic } from "./Arithmetic.js";
 export class Statistics {
     /**
      * Calculate the arithmetic mean (average) of an array of numbers
@@ -5,10 +6,7 @@ export class Statistics {
      * @returns The arithmetic mean value
      */
     static mean(numbers) {
-        // Calculate sum and divide by the count of numbers
-        const sum = numbers.reduce((accumulator, currentValue) => accumulator + currentValue, 0);
-        const mean = sum / numbers.length;
-        return mean;
+        return Arithmetic.sum(numbers) / numbers.length;
     }
     /**
      * Calculate the median (middle value) of an array of numbers

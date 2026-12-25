@@ -139,24 +139,32 @@ function compareWords(left: string, right: string, options: Options, maxCases: n
     const subsets = (1n << BigInt(names.length)) - 1n;
     const required = additive ? 1n + BigInt(width) * subsets : 1n << BigInt(width * names.length);
     const limit = Math.min(maxCases, Math.floor(1_000_000 / (a.nodes + b.nodes)));
-    let residueCases = 0;
+    let caseLimit = limit, residueCases = 0;
     if (algebra && !signed && !additive && required > BigInt(limit)) {
-        const difference = normalizeWord({ type: "binary", op: "-", left: a.ast, right: b.ast }, width, Math.floor(limit / 2), algebra === "native");
-        residueCases = difference.checked;
-        if (difference.ast.type === "literal" && difference.ast.text === "0") {
-            return { ...facts, method: difference.projections ? "word_algebra_bdd" : "word_algebra",
-                checked: residueCases, status: "verified", verified: true, equivalent: true };
-        }
-        if (algebra === "native" && width <= 128 && zeroForAllProducts(difference.ast, names, options)) {
-            return { ...facts, method: "product_substitution", checked: residueCases, status: "verified", verified: true, equivalent: true };
+        const algebraBudget = Math.floor(limit / 2);
+        caseLimit -= algebraBudget;
+        try {
+            const difference = normalizeWord({ type: "binary", op: "-", left: a.ast, right: b.ast }, width, algebraBudget, algebra === "native");
+            residueCases = difference.checked;
+            caseLimit += algebraBudget - residueCases;
+            if (difference.ast.type === "literal" && difference.ast.text === "0") {
+                return { ...facts, method: difference.projections ? "word_algebra_bdd" : "word_algebra",
+                    checked: residueCases, status: "verified", verified: true, equivalent: true };
+            }
+            if (algebra === "native" && width <= 128 && zeroForAllProducts(difference.ast, names, options)) {
+                return { ...facts, method: "product_substitution", checked: residueCases, status: "verified", verified: true, equivalent: true };
+            }
+        } catch (error) {
+            // The generated difference can exceed the evaluator's depth limit.
+            if (!(error instanceof NumericError) || error.code !== "EXPRESSION_TOO_COMPLEX") throw error;
         }
     }
     const input: Record<string, string> = Object.create(null);
     const word = (n: bigint) => ({ decimal: String(n), ...formatBits(rawBits(n, width), width) });
-    const cases = { ...facts, method, caseLimit: limit - residueCases, ...(residueCases ? { residueCases } : {}),
+    const cases = { ...facts, method, caseLimit, ...(residueCases ? { residueCases } : {}),
         ...(required <= BigInt(Number.MAX_SAFE_INTEGER) ? { requiredCases: Number(required) } : { requiredCases: "above_safe_integer" }) };
     let checked = 0;
-    while (checked < limit - residueCases && BigInt(checked) < required) {
+    while (checked < caseLimit && BigInt(checked) < required) {
         const index = BigInt(checked);
         let assignment = index, bit = 0n;
         if (additive && index > 0n) {
@@ -250,6 +258,9 @@ export function expressionSimplify(expression: string, options: Options, maxCase
         } else if (syntax) {
             const width = syntax === "c_uint32" ? 32 : 64;
             if (options.signed || options.width !== width) throw new NumericError("INVALID_ARGUMENTS", `${syntax} requires width ${width} and signed false`);
+            // C joins continued lines before recognizing comments.
+            if (expression.includes("\\") || expression.includes("??/"))
+                throw new NumericError("UNSUPPORTED", "C line continuations and escapes are not supported");
             const clean = expression.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, " ");
             if (clean.indexOf(";") !== clean.lastIndexOf(";")) {
                 if (solver && solver !== "native") throw new NumericError("UNSUPPORTED", "Local C statements require native verification");

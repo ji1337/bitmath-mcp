@@ -1,3 +1,5 @@
+import { sum } from "../Exact/StatisticsPlus.js";
+
 export class Arithmetic {
     /**
      * Add two numbers together
@@ -49,9 +51,7 @@ export class Arithmetic {
      * @returns sum of all numbers in the array
      */
     static sum(numbers: number[]) {
-        // Use reduce to accumulate the sum, starting with 0
-        const sum = numbers.reduce((accumulator, currentValue) => accumulator + currentValue, 0);
-        return sum
+        return sum(numbers);
     }
 
     /**

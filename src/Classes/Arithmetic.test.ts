@@ -172,6 +172,11 @@ describe("Arithmetic", () => {
             expect(result).toBe(7.5);
         });
 
+        it("preserves a small term when large terms cancel", () => {
+            const large = 2 ** 52;
+            expect(Arithmetic.sum([large, 0.5, -large])).toBe(0.5);
+        });
+
         it("should calculate sum of single number", () => {
             const result = Arithmetic.sum([42]);
             expect(result).toBe(42);

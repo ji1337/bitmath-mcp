@@ -16,6 +16,10 @@ function matrix(input) {
 }
 function checkedVector(values) { return values.map(finite); }
 function checkedMatrix(values) { return values.map(checkedVector); }
+function dot(left, right) {
+    const products = left.reduce((sum, entry, index) => sum + entry * right[index], 0n);
+    return finite(scaledInteger(products, 2 * UNIT_EXPONENT));
+}
 export function vectorCalculate(operation, leftInput, rightInput) {
     const left = vector(leftInput);
     if (operation === "norm")
@@ -26,8 +30,7 @@ export function vectorCalculate(operation, leftInput, rightInput) {
     if (operation === "dot") {
         if (left.length !== right.length)
             throw new NumericError("DIMENSION_MISMATCH", "Dot product requires equal vector lengths");
-        const products = left.reduce((sum, value, index) => sum + binaryUnits(value) * binaryUnits(right[index]), 0n);
-        return { kind: "number", exact: false, precision: "binary64", value: finite(scaledInteger(products, 2 * UNIT_EXPONENT)) };
+        return { kind: "number", exact: false, precision: "binary64", value: dot(left.map(binaryUnits), right.map(binaryUnits)) };
     }
     if (left.length !== 3 || right.length !== 3)
         throw new NumericError("DIMENSION_MISMATCH", "Cross product requires two 3D vectors");
@@ -134,7 +137,12 @@ export function matrixCalculate(operation, leftInput, rightMatrix, rightVector, 
         const right = matrix(rightMatrix);
         if (columns !== right.length)
             throw new NumericError("DIMENSION_MISMATCH", "Inner matrix dimensions must match");
-        const value = checkedMatrix(left.map((row) => right[0].map((_, column) => row.reduce((sum, entry, index) => sum + entry * right[index][column], 0))));
+        const rightUnits = right.map(row => row.map(binaryUnits));
+        const rightColumns = right[0].map((_, column) => rightUnits.map(row => row[column]));
+        const value = left.map(row => {
+            const units = row.map(binaryUnits);
+            return rightColumns.map(column => dot(units, column));
+        });
         return { kind: "matrix", exact: false, precision: "binary64", rows, columns: right[0].length, value };
     }
     requireSquare(left);

@@ -73,7 +73,7 @@ export function simplifyStatements(source, width, budget) {
         return reject("Expected one unsigned function matching the return width");
     const parameters = new Map();
     const valid = (s) => isStepName(s) && !/^(?:u?int(?:32|64)_t|return|_bm\w*)$/.test(s) && s !== helper;
-    for (const decl of fn[3].split(",")) {
+    for (const decl of fn[3].trim() === "void" ? [] : fn[3].split(",")) {
         const m = decl.trim().match(/^uint(32|64)_t\s+([A-Za-z_]\w*)$/);
         if (!m || !valid(m[2]) || parameters.has(m[2]) || Number(m[1]) > width)
             return reject("Expected distinct unsigned parameters no wider than the return type");

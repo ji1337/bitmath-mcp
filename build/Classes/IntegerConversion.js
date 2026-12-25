@@ -30,7 +30,10 @@ export class IntegerConversion {
         const bits = BigInt(size * 8);
         if (size > MAX_BYTES || value < -(1n << (bits - 1n)) || value >= (1n << bits)) {
             const input = integerPreview(text);
-            return { input, result: null, error: `Number ${input} is too big for ${size} bytes` };
+            const error = size > MAX_BYTES
+                ? `Number ${input} exceeds the ${MAX_BYTES}-byte limit`
+                : `Number ${input} is too big for ${size} bytes`;
+            return { input, result: null, error };
         }
         let encoded = value < 0n ? (1n << bits) + value : value;
         const bytes = [];

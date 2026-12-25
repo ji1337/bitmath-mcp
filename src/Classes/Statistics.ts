@@ -1,3 +1,5 @@
+import { Arithmetic } from "./Arithmetic.js";
+
 export class Statistics {
 
     /**
@@ -6,11 +8,7 @@ export class Statistics {
      * @returns The arithmetic mean value
      */
     static mean(numbers: number[]) {
-        // Calculate sum and divide by the count of numbers
-        const sum = numbers.reduce((accumulator, currentValue) => accumulator + currentValue, 0);
-        const mean = sum / numbers.length;
-
-        return mean
+        return Arithmetic.sum(numbers) / numbers.length;
     }
 
     /**

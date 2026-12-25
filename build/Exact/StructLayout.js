@@ -1,4 +1,4 @@
-import { NumericError, parseInteger, requireResultSize } from "./Numeric.js";
+import { NumericError, parseInteger, requireInRange, requireResultSize } from "./Numeric.js";
 // Storage size equals natural alignment for these scalar types on both targets.
 const common = {
     bool: 1, char: 1, short: 2, int: 4, "long long": 8, float: 4, double: 8, pointer: 8, size_t: 8,
@@ -10,6 +10,7 @@ const abiTypes = {
 };
 export const scalarTypes = Object.keys(abiTypes.msvc_x64);
 export function abiLayout(abi, fields, pack, expectedSize) {
+    const sizeWidth = abiTypes[abi].size_t * 8;
     let alignment = 1;
     const members = fields.map(field => {
         const elementSize = abiTypes[abi][field.type];
@@ -19,9 +20,10 @@ export function abiLayout(abi, fields, pack, expectedSize) {
         if (count < 1n)
             throw new NumericError("INVALID_FIELD", `${field.name}: count must be positive`);
         return { name: field.name, type: field.type, count: String(count), elementSize: String(elementSize),
-            size: String(requireResultSize(count * BigInt(elementSize))), alignment: String(effective) };
+            size: String(requireInRange(count * BigInt(elementSize), sizeWidth, false)), alignment: String(effective) };
     });
     const layout = structLayout(members, undefined, String(alignment));
+    requireInRange(BigInt(layout.minimumSize), sizeWidth, false);
     const checks = [];
     if (expectedSize !== undefined) {
         const expected = parseInteger(expectedSize);

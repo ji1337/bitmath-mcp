@@ -1,4 +1,4 @@
-import { type Ast, isStepName, parseWordExpression, show, SYMBOLIC_LIMITS } from "./Expression.js";
+import { type Ast, evaluateWord, isStepName, parseWordExpression, show, SYMBOLIC_LIMITS } from "./Expression.js";
 import { NumericError, parseInteger } from "./Numeric.js";
 import { cLiteral, widen, wordRightShift, type Word } from "./WordInput.js";
 
@@ -27,6 +27,7 @@ function part(name: string, bits: number, endian?: Endian) {
 }
 
 export function hexRaysReturn(source: string, width: 32 | 64, endianness?: Endian) {
+    if (/\\[ \t]*[\r\n]/.test(source)) unsupported("Line continuations are unsupported");
     const clean = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, " ");
     if (/\\|\+\+|--|>>>|\*\*/.test(clean)) unsupported("Expected a straight-line word function");
     const fn = clean.match(/^\s*(?:(?:(?:unsigned|signed)\s+)?(?:int|__int32|__int64)|_DWORD|_QWORD|u?int(?:32|64)_t)\s+(?:(?:__fastcall|__cdecl|__stdcall|__usercall|__userpurge)\s+)?([a-zA-Z_]\w*)(?:@<(\w+)>)?\s*\(([^()]*)\)\s*\{([^{}]*)\}\s*$/);
@@ -101,6 +102,16 @@ export function hexRaysReturn(source: string, width: 32 | 64, endianness?: Endia
         // Unsigned byte and word helpers promote to int before arithmetic.
         return { node, width: bits === 64 ? 64 : 32, signed: bits < 32, extended: true };
     }
+    function constantValue(value: Word): bigint | undefined {
+        length(value.node);
+        try {
+            const { value: bits } = evaluateWord(value.node, width, false, {});
+            return value.signed ? BigInt.asIntN(value.width, bits) : BigInt.asUintN(value.width, bits);
+        } catch (error) {
+            if (error instanceof NumericError && error.code === "UNKNOWN_VARIABLE") return undefined;
+            throw error;
+        }
+    }
     function lower(n: Ast): Word {
         if (n.type === "variable") {
             const node = values.get(n.text) ?? (narrow.has(n.text)
@@ -129,15 +140,19 @@ export function hexRaysReturn(source: string, width: 32 | 64, endianness?: Endia
             if (!rotate || n.args.length !== 2 || Number(rotate[2]) * 8 > width)
                 return unsupported("Unsupported call or rotation width");
             const bits = Number(rotate[2]) * 8;
-            const args = n.args.map(arg => inWord(lower(arg)));
+            const operands = n.args.map(lower);
+            const args = operands.map(inWord);
             for (const arg of args) length(arg);
-            if (args[1].type === "literal") {
-                const count = parseInteger(args[1].text) % BigInt(bits);
+            const count = constantValue(operands[1]);
+            if (count !== undefined) {
+                // The rotation width divides the return word width, so discarded high count bits do not matter.
+                const size = BigInt(bits);
+                const offset = (count % size + size) % size;
                 const x = truncate(args[0], bits);
-                if (!count) return helperResult(x, bits);
-                const left = rotate[1] === "L" ? count : BigInt(bits) - count;
+                if (!offset) return helperResult(x, bits);
+                const left = rotate[1] === "L" ? offset : size - offset;
                 const result = truncate(binary("|", binary("<<", x, literal(left)),
-                    binary(">>", x, literal(BigInt(bits) - left))), bits);
+                    binary(">>", x, literal(size - left))), bits);
                 length(result);
                 return helperResult(result, bits);
             }
@@ -160,11 +175,20 @@ export function hexRaysReturn(source: string, width: 32 | 64, endianness?: Endia
         }
         const x = lower(n.left), y = lower(n.right);
         if (n.op === "<<" || n.op === ">>") {
-            if (y.node.type !== "literal" || parseInteger(y.node.text) >= BigInt(x.width) || x.width > width)
+            // The return word cannot distinguish small counts from wider results with the same low bits.
+            const count = y.width <= width || y.node.type === "literal" ? constantValue(y) : undefined;
+            if (count === undefined || count < 0n || count >= BigInt(x.width) || x.width > width)
                 return unsupported("Expected an in-range constant shift at the promoted left operand width");
-            if (n.op === "<<") return { node: binary("<<", x.node, y.node), width: x.width, signed: x.signed };
+            if (n.op === "<<") return { node: binary("<<", x.node, literal(count)), width: x.width, signed: x.signed };
             rightShifts.add((x.signed ? "arithmetic" : "logical") + " " + x.width);
-            return wordRightShift(x, parseInteger(y.node.text), width);
+            return wordRightShift(x, count, width);
+        }
+        if (n.op === "==" || n.op === "!=") {
+            // Promotion preserves both zero and the result of masking to one bit.
+            const a = x.node, b = y.node;
+            if (a.type !== "binary" || a.op !== "&" || a.right.type !== "literal" || a.right.text !== "1"
+                || b.type !== "literal" || b.text !== "0") return unsupported("Only masked single-bit tests against zero are supported");
+            return helperResult(n.op === "==" ? binary("^", a, literal(1n)) : a, 1);
         }
         const bits = x.width === 64 || y.width === 64 ? 64 : 32;
         const signed = x.width === y.width ? x.signed && y.signed : (x.width === 64 ? x.signed : y.signed);
@@ -172,11 +196,6 @@ export function hexRaysReturn(source: string, width: 32 | 64, endianness?: Endia
         if (n.op === "%" && b.type === "literal" && b.text !== "0") {
             length(a);
             return { node: arbitrary("remainder:" + bits + ":" + signed + ":" + show(a) + ":" + b.text), width: bits, signed };
-        }
-        if (n.op === "==" || n.op === "!=") {
-            if (a.type !== "binary" || a.op !== "&" || a.right.type !== "literal" || a.right.text !== "1"
-                || b.type !== "literal" || b.text !== "0") return unsupported("Only masked single-bit tests against zero are supported");
-            return helperResult(n.op === "==" ? binary("^", a, literal(1n)) : a, 1);
         }
         if (!["+", "-", "*", "&", "|", "^"].includes(n.op)) return unsupported("Unsupported word operation: " + n.op);
         return { node: binary(n.op, a, b), width: bits, signed };

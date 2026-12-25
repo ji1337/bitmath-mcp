@@ -104,7 +104,7 @@ export function describeIssues(issues, keys = []) {
     const messages = issues.slice(0, limit).map((issue) => {
         const path = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
         if (issue.code === "unrecognized_keys") {
-            const unknown = issue.keys.map((key) => `'${key}'${didYouMean(key, keys)}`).join(", ");
+            const unknown = issue.keys.map((key) => `'${key}'${issue.path.length ? "" : didYouMean(key, keys)}`).join(", ");
             const valid = issue.path.length === 0 && keys.length > 0 ? `; valid arguments: ${keys.join(", ")}` : "";
             return `${path}Unknown argument${issue.keys.length === 1 ? "" : "s"} ${unknown}${valid}`;
         }
@@ -246,6 +246,8 @@ function evaluateWithEvidence(name, input, args, calculate) {
     if (operands.domain === "decimal" && operands.precision !== undefined && input.rounding === undefined)
         defaults.rounding = "half_even";
     const addressResult = "kind" in result && (result.kind === "address" || result.kind === "offset");
+    const unchecked = missing.includes("displacementWidth") ? ["displacementWidth"]
+        : name === "field_extent" && operands.structureSize === undefined ? ["structureSize"] : [];
     const symbolic = name === "expression_equivalence" || name === "expression_simplify";
     const typed = operands.domain === "fixed_width_integer" && Array.isArray(operands.steps) && "op" in operands.steps[0];
     const scope = symbolic ? (operands.syntax ? "return_value" : "word_value")
@@ -260,12 +262,12 @@ function evaluateWithEvidence(name, input, args, calculate) {
         ...(addressResult ? { exact: true } : {}),
         inputValidation: {
             typesChecked: true, sourceVerified: false,
-            ...(addressResult ? { rangesChecked: !missing.includes("displacementWidth") && (name !== "field_extent" || operands.structureSize !== undefined) } : {}),
+            ...(addressResult ? { rangesChecked: !unchecked.length } : {}),
             ...(source !== undefined ? { declaredSource: source } : {}),
             ...(strict ? { strict: true } : {}),
             ...(Object.keys(defaults).length ? { defaults } : {}),
             ...(Object.keys(derived).length ? { derived } : {}),
-            ...(missing.includes("displacementWidth") ? { unchecked: ["displacementWidth"] } : {})
+            ...(unchecked.length ? { unchecked } : {})
         }
     };
 }

@@ -1,4 +1,4 @@
-import { NumericError, parseInteger, requireResultSize } from "./Numeric.js";
+import { NumericError, parseInteger, requireInRange, requireResultSize } from "./Numeric.js";
 
 type Field = { name: string; size: string; offset?: string; alignment?: string };
 
@@ -17,6 +17,7 @@ export const scalarTypes = Object.keys(abiTypes.msvc_x64) as Scalar[];
 
 export function abiLayout(abi: Abi, fields: { name: string; type: Scalar; count?: string; expectedOffset?: string }[],
     pack?: number, expectedSize?: string) {
+    const sizeWidth = abiTypes[abi].size_t * 8;
     let alignment = 1;
     const members = fields.map(field => {
         const elementSize = abiTypes[abi][field.type];
@@ -25,9 +26,10 @@ export function abiLayout(abi: Abi, fields: { name: string; type: Scalar; count?
         const count = field.count === undefined ? 1n : parseInteger(field.count);
         if (count < 1n) throw new NumericError("INVALID_FIELD", `${field.name}: count must be positive`);
         return { name: field.name, type: field.type, count: String(count), elementSize: String(elementSize),
-            size: String(requireResultSize(count * BigInt(elementSize))), alignment: String(effective) };
+            size: String(requireInRange(count * BigInt(elementSize), sizeWidth, false)), alignment: String(effective) };
     });
     const layout = structLayout(members, undefined, String(alignment));
+    requireInRange(BigInt(layout.minimumSize), sizeWidth, false);
     const checks = [];
     if (expectedSize !== undefined) {
         const expected = parseInteger(expectedSize);

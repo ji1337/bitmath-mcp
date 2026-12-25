@@ -51,7 +51,7 @@
 npx -y bitmath-mcp
 ```
 
-服务启动后会等待标准输入中的 MCP 消息。日常使用时，由客户端按下面的配置自动启动即可。示例固定使用 `0.11.0`，升级时请更新版本号。
+服务启动后会等待标准输入中的 MCP 消息。日常使用时，由客户端按下面的配置自动启动即可。示例固定使用 `0.11.1`，升级时请更新版本号。
 
 ### Codex
 
@@ -60,7 +60,7 @@ npx -y bitmath-mcp
 ```toml
 [mcp_servers.bitmath-mcp]
 command = "npx"
-args = ["-y", "bitmath-mcp@0.11.0"]
+args = ["-y", "bitmath-mcp@0.11.1"]
 startup_timeout_sec = 60
 # env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
@@ -75,7 +75,7 @@ startup_timeout_sec = 60
   "mcpServers": {
     "bitmath-mcp": {
       "command": "npx",
-      "args": ["-y", "bitmath-mcp@0.11.0"]
+      "args": ["-y", "bitmath-mcp@0.11.1"]
     }
   }
 }
@@ -111,7 +111,7 @@ npm ci
 | --- | --- | --- |
 | 已知内存中的字节，求整数 | `bytes_to_int`、`bytes_to_int_array` | 单个 `0x1234` 仍按内存顺序读取为 `12 34`，小端结果为 `0x3412`，并附带警告 |
 | 已知位模式，核对有符号值和字节序 | `integer_view` | 传入 `expected` 后检查 `valid` 和各项 `checks` |
-| 区分虚拟地址、RVA 和文件偏移 | `rva_va`、`file_rva` | 文件偏移换算需要对应节的原始数据范围 |
+| 区分虚拟地址、RVA 和文件偏移 | `rva_va`、`file_rva` | 文件偏移换算需要对应节的原始数据范围，PE 节头字段和 RVA 须符合 32 位无符号范围 |
 | 求相对跳转目标 | `relative_target` | 使用下一条指令的地址，分别声明地址宽度和位移宽度 |
 | 检查结构体字段是否越界 | `field_extent` | 传入结构体大小并设置 `validate: true`，检查 `bounds` |
 
@@ -385,7 +385,7 @@ bitmath-mcp v0.10.0 实际返回的部分字段
 
 ### 定宽表达式等价性与化简（按需启用）
 
-为服务设置环境变量 `MATH_MCP_TOOLSETS=default,symbolic` 并重新连接。使用 npm 时可直接运行 `npx -y bitmath-mcp@0.11.0`。工具比较的是指定位宽下回绕运算的最终数值，不比较中间溢出、CPU 标志位或 C 语言未定义行为。
+为服务设置环境变量 `MATH_MCP_TOOLSETS=default,symbolic` 并重新连接。使用 npm 时可直接运行 `npx -y bitmath-mcp@0.11.1`。工具比较的是指定位宽下回绕运算的最终数值，不比较中间溢出、CPU 标志位或 C 语言未定义行为。
 
 `expression_equivalence` 对两个表达式进行检查，所有变量都取声明类型的完整范围。
 
@@ -439,7 +439,7 @@ bitmath-mcp v0.10.0 实际返回的部分字段
 
 **Hex-Rays 伪代码** · 向 `expression_simplify` 传入 `syntax: "hexrays"` 和 `signed: false` 表示检查返回位模式。请从汇编确认返回位宽和回绕语义。即使反编译器把 EAX 返回值标成 `__int64`，工具也以调用方提供的位宽为准。
 
-**源码版** · 请对照指令核实每处 `>>`。左操作数经整数提升后，有符号类型做算术右移，无符号类型做逻辑右移。若 `int x` 的位模式为 `0x80000000`，则 `x >> 1` 得到 `0xc0000000`，`(unsigned int)x >> 1` 得到 `0x40000000`。0.11.0 版统一按逻辑右移处理。新版 Hex-Rays 入口还支持对已初始化的标量和支持的局部字段使用 `+= -= *= &= |= ^= <<= >>=`。普通 `evaluate` 公式仍不允许赋值。
+**移位与赋值** · 请对照指令核实每处 `>>`。左操作数经整数提升后，有符号类型做算术右移，无符号类型做逻辑右移。若 `int x` 的位模式为 `0x80000000`，则 `x >> 1` 得到 `0xc0000000`，`(unsigned int)x >> 1` 得到 `0x40000000`。0.11.0 版统一按逻辑右移处理。新版 Hex-Rays 入口还支持对已初始化的标量和支持的局部字段使用 `+= -= *= &= |= ^= <<= >>=`。普通 `evaluate` 公式仍不允许赋值。
 
 ```json
 {
@@ -463,6 +463,8 @@ bitmath-mcp v0.10.0 实际返回的部分字段
 本项目用 TypeScript 独立实现，子表达式替换参考 [GAMBA](https://doi.org/10.1109/EuroSPW59978.2023.00053)，按位处理掩码参考 [Skees 的半线性 MBA 论文](https://arxiv.org/abs/2406.10016)。
 
 ## 一次完成多步计算
+
+移位次数和回绕幂运算的指数按独立整数求值。例如在 3 位无符号回绕运算中，`1 >> (4 + 4)` 会右移 8 位。引用前一步时使用该步已计算出的值，包括已经发生的回绕。
 
 **混合位宽** · 用 `evaluate` 计算具体数值。只在输入和转换步骤声明 `width`、`signed`。运算沿用左侧步骤的类型，右侧引用的步骤也必须同类型。
 

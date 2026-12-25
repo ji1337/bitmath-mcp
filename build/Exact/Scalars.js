@@ -12,13 +12,14 @@ export function fraction(numerator, denominator) {
     return { numerator: requireResultSize(numerator / divisor), denominator: requireResultSize(denominator / divisor) };
 }
 export function parseRational(input) {
+    const separator = input.indexOf("/");
+    if (separator !== -1) {
+        if (input.indexOf("/", separator + 1) !== -1)
+            throw new NumericError("INVALID_RATIONAL", "Expected integer, decimal, or numerator/denominator");
+        return fraction(parseInteger(input.slice(0, separator)), parseInteger(input.slice(separator + 1)));
+    }
     if (input.length > 4096)
         throw new NumericError("DECIMAL_TOO_LARGE", "Scalar input exceeds 4096 characters");
-    const pieces = input.split("/");
-    if (pieces.length === 2)
-        return fraction(parseInteger(pieces[0]), parseInteger(pieces[1]));
-    if (pieces.length !== 1)
-        throw new NumericError("INVALID_RATIONAL", "Expected integer, decimal, or numerator/denominator");
     const match = input.trim().match(DECIMAL);
     if (!match)
         return fraction(parseInteger(input), 1n);
@@ -91,7 +92,8 @@ export function formatDecimal(value, precision, rounding = "half_even") {
         throw new NumericError("INVALID_PRECISION", "Decimal places must be from 0 to 1024");
     const scale = 10n ** BigInt(places);
     const { coefficient, rounded } = roundedQuotient(value.numerator * scale, value.denominator, rounding);
-    requireResultSize(coefficient);
+    // Check the reduced value so padding with decimal zeros does not increase its size.
+    requireResultSize(coefficient / gcd(coefficient, scale));
     const negative = coefficient < 0n ? "-" : "";
     const digits = (coefficient < 0n ? -coefficient : coefficient).toString().padStart(places + 1, "0");
     const text = places === 0 ? `${negative}${digits}` : `${negative}${digits.slice(0, -places)}.${digits.slice(-places)}`;

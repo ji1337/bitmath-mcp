@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { constantDivision } from "./ConstantDivision.js";
 import { alignAddress, fileRva, indexedAddress, relativeTarget, rvaVa } from "./ReverseEngineering.js";
+import { abiLayout } from "./StructLayout.js";
 
 describe("supplied-fact RE calculations", () => {
     it("checks all 8-bit multiply-high sequences against direct execution for every dividend", () => {
@@ -59,6 +60,26 @@ describe("supplied-fact RE calculations", () => {
         expect(fileRva("file_offset_to_rva", "0x420", "0x1000", "0x400", "0x200").value).toMatchObject({ hexadecimal: "0x1020" });
         expect(fileRva("rva_to_file_offset", "0x1020", "0x1000", "0x400", "0x200").value).toMatchObject({ hexadecimal: "0x420" });
         expect(() => fileRva("rva_to_file_offset", "0x1200", "0x1000", "0x400", "0x200")).toThrow("file-backed range");
+    });
+
+    it("checks PE section fields and RVAs as unsigned 32-bit values", () => {
+        expect(fileRva("file_offset_to_rva", "0x13ff", "0xfffff000", "0x400", "0x2000").value)
+            .toMatchObject({ hexadecimal: "0xffffffff" });
+        expect(() => fileRva("file_offset_to_rva", "0x1400", "0xfffff000", "0x400", "0x2000"))
+            .toThrow("does not fit unsigned 32-bit integer");
+        expect(() => fileRva("rva_to_file_offset", "0x100000000", "0xfffff000", "0x400", "0x2000"))
+            .toThrow("does not fit unsigned 32-bit integer");
+        expect(() => fileRva("file_offset_to_rva", "0x400", "0x1000", "0x400", "0x100000000"))
+            .toThrow("does not fit unsigned 32-bit integer");
+    });
+
+    it("rejects ABI member and final sizes that do not fit size_t", () => {
+        expect(() => abiLayout("sysv_amd64", [{ name: "items", type: "char", count: "0x10000000000000000" }]))
+            .toThrow("does not fit unsigned 64-bit integer");
+        expect(() => abiLayout("msvc_x64", [
+            { name: "head", type: "int64_t" },
+            { name: "tail", type: "char", count: "0xfffffffffffffff7" }
+        ])).toThrow("does not fit unsigned 64-bit integer");
     });
 
     it("aligns within the address width and rejects non-power-of-two alignment", () => {

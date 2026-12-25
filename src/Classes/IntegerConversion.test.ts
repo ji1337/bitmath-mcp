@@ -74,6 +74,21 @@ describe("IntegerConversion", () => {
         expect(IntegerConversion.convert("1".padEnd(9000, "0"))[0].error).toContain("exceeds 8192 bits");
     });
 
+    it("accepts separated binary input within the bit limit", () => {
+        const digits = "1".repeat(4099);
+        const result = IntegerConversion.convert(`0b${[...digits].join("_")}`)[0];
+        expect(result.error).toBeNull();
+        expect(result.result?.binary).toBe(`0b${digits}`);
+        expect(result.result?.bytes).toBe(`${"ff ".repeat(512)}07`);
+    });
+
+    it("reports the byte limit when no supported width fits", () => {
+        const input = `-0x8${"0".repeat(2046)}1`;
+        const result = IntegerConversion.convert(input)[0];
+        expect(result.result).toBeNull();
+        expect(result.error).toContain("exceeds the 1024-byte limit");
+    });
+
     it("rejects invalid byte sizes", () => {
         expect(IntegerConversion.convert({ text: "1", size: 0 })[0].error).toContain("Size must be between");
         expect(IntegerConversion.convert({ text: "1", size: 1025 })[0].error).toContain("Size must be between");

@@ -1,4 +1,4 @@
-import { binaryExponent, NumericError, requireFinite, scaleBinary } from "./Numeric.js";
+import { binaryExponent, binaryUnits, NumericError, requireFinite, scaleBinary, scaledInteger, UNIT_EXPONENT } from "./Numeric.js";
 import { compileExpression } from "./Expression.js";
 
 function validNumber(value: number, name: string) {
@@ -38,9 +38,13 @@ export function polynomialRoots(coefficients: number[]) {
     const scale = c === 0 ? eb : b === 0 ? productScale : Math.max(eb, productScale);
     const scaledA = scaleBinary(a, -ea), scaledC = scaleBinary(c, -ec);
     const scaledB = scaleBinary(b, -scale);
-    const discriminant = scaledB * scaledB - scaleBinary(4 * scaledA * scaledC, productExponent - 2 * scale);
-    const original = scaleBinary(discriminant, 2 * scale);
-    const reported = Number.isFinite(original) && (original !== 0 || discriminant === 0) ? { discriminant: original } : {};
+    // Subtract the exact products before rounding, so nearly equal products
+    // cannot turn two distinct roots into a repeated root.
+    const [unitsA, unitsB, unitsC] = coefficientsTrimmed.map(binaryUnits);
+    const unitsDiscriminant = unitsB * unitsB - 4n * unitsA * unitsC;
+    const discriminant = scaledInteger(unitsDiscriminant, 2 * (UNIT_EXPONENT - scale));
+    const original = scaledInteger(unitsDiscriminant, 2 * UNIT_EXPONENT);
+    const reported = Number.isFinite(original) && (original !== 0 || unitsDiscriminant === 0n) ? { discriminant: original } : {};
     if (discriminant < 0) {
         const normalizedB = scaleBinary(b, -eb);
         const real = validNumber(scaleBinary(-normalizedB / (2 * scaledA), eb - ea), "Root") || 0;
@@ -139,11 +143,27 @@ export function numericalIntegrate(expression: string, lower: number, upper: num
 export function numericalDifferentiate(expression: string, x: number, step = 1e-5, tolerance = 1e-6) {
     validNumber(x, "Evaluation point");
     if (!Number.isFinite(step) || step <= 0 || !Number.isFinite(tolerance) || tolerance <= 0) throw new NumericError("INVALID_TOLERANCE", "Step and tolerance must be positive and finite");
-    if (x + step === x || x - step === x || x + step / 2 === x || x - step / 2 === x) throw new NumericError("STEP_TOO_SMALL", "Step is too small at this binary64 magnitude");
-    const f = realFunction(expression);
-    const coarse = (f(x + step) - f(x - step)) / (2 * step);
-    const half = step / 2, fine = (f(x + half) - f(x - half)) / (2 * half);
-    const errorEstimate = validNumber(Math.abs(fine - coarse) / 3, "Differentiation error estimate");
-    return { kind: "number", exact: false, precision: "binary64", method: "central_difference", value: validNumber(fine, "Derivative"), errorEstimate,
+    const half = step / 2;
+    const lower = x - step, upper = x + step;
+    const nearLower = x - half, nearUpper = x + half;
+    if (nearLower === x || nearUpper === x || (nearLower === lower && nearUpper === upper)) {
+        throw new NumericError("STEP_TOO_SMALL", "Step is too small at this binary64 magnitude");
+    }
+    const f = realFunction(expression), center = f(x);
+    function slope(high: number, low: number, width: number) {
+        const change = high - low;
+        return Number.isFinite(change) ? change / width : high / width - low / width;
+    }
+    function difference(lo: number, hi: number) {
+        const left = x - lo, right = hi - x;
+        const weight = 1 / (1 + left / right);
+        // The samples can be unevenly spaced after rounding the coordinates.
+        const value = weight * slope(center, f(lo), left) + (1 - weight) * slope(f(hi), center, right);
+        return { value, left, right };
+    }
+    const coarse = difference(lower, upper), fine = difference(nearLower, nearUpper);
+    const ratio = (coarse.left / fine.left) * (coarse.right / fine.right);
+    const errorEstimate = validNumber(Math.abs(fine.value - coarse.value) / (ratio - 1), "Differentiation error estimate");
+    return { kind: "number", exact: false, precision: "binary64", method: "central_difference", value: validNumber(fine.value, "Derivative"), errorEstimate,
         converged: errorEstimate <= tolerance, step: half, tolerance };
 }
