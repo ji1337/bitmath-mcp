@@ -84,6 +84,31 @@ describe("word expression proofs", () => {
         expect(check("(x & ((x >> 4) >>> 7)) & 1")).toMatchObject({ status: "unknown" });
     });
 
+    it("proves products of masked residues only when every input path is covered", () => {
+        const options = { signed: false, width: 32, overflow: "wrap" } as const;
+        const square = "(3 & ((x >> 3) * (x >> 3)))";
+        const product = `${square} * (${square} - 1)`;
+        expect(expressionEquivalence(product, "0", options, 128))
+            .toMatchObject({ verified: true, method: "word_algebra" });
+        expect(expressionEquivalence(product, "0", options, 8)).toMatchObject({ status: "unknown" });
+        expect(expressionEquivalence(`${square} * (${square} - 1 + (x >> 16))`, "0", options, 128))
+            .toMatchObject({ status: "unknown" });
+        expect(expressionEquivalence(`${square} * (${square} - 1 + y)`, "0", options, 512))
+            .toMatchObject({ status: "counterexample" });
+    });
+
+    it("tracks forced and complemented bits through masked XOR shifts", () => {
+        const options = { signed: false, width: 32, overflow: "wrap" } as const;
+        const word = "((x + y) >> 5)";
+        for (const forced of [`(0xff | ${word})`, `(${word} | 0xff)`]) {
+            const e = `(~${forced} << 3) ^ ((${word} & 0xffffff00) << 3)`;
+            expect(expressionEquivalence(e, "0xfffff800", options, 64))
+                .toMatchObject({ verified: true, method: "word_algebra" });
+            expect(expressionEquivalence(e, "0xfffff801", options, 64))
+                .toMatchObject({ status: "counterexample" });
+        }
+    });
+
     it("cancels masked XOR shifts while retaining bits lost on a change of direction", () => {
         const options = { signed: false, width: 32, overflow: "wrap" } as const;
         const word = "(x ^ ((x << 5) & 0xfff))";

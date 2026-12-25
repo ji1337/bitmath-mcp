@@ -414,7 +414,7 @@ Use integer literals, names, parentheses, `+ - * & | ^ ~` and literal shift coun
 
 This returns `x`. Use only `uint32_t` parameters and one return statement, with 32-bit C integers and literal shift counts below 32. Decimal and hexadecimal literals may have a U suffix. Macros, casts, calls, signed-only arithmetic and local declarations are outside this subset. Symbolic inputs allow 16,384 characters each and 8,192 tokens per expression. Regular `evaluate` keeps its 4,096-character and 256-token limits.
 
-Pass the entire function with `solver: "native"`. Large unsigned expressions are split at operator boundaries. The simplifier reuses repeated subexpressions, cancels overlapping masked XOR shifts and checks whether small blocks equal a constant or input variable. When present, `blocks` counts processed blocks and `projections` counts replacements proved by local decision diagrams. A final check still compares the original expression with the result.
+Pass the entire function with `solver: "native"`. Large unsigned expressions are split at operator boundaries. The simplifier reuses repeated subexpressions and tracks forced or inverted bits through masked XOR shifts. For products that depend on at most eight low bits of one input, it can prove a zero result by checking every residue. When present, `blocks` counts processed blocks and `projections` counts replacements proved by local decision diagrams. A final check still compares the original expression with the result.
 
 **Verification** · On `expression_equivalence`, choose a proof method with `solver`. On `expression_simplify`, specifying a solver requires a final check before returning a changed formula. The original is retained on an inconclusive result.
 

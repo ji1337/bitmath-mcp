@@ -229,7 +229,15 @@ function normalizeBlock(root, width, caseBudget, cache) {
             return p.size ? original : literal(0n);
         let result;
         let remaining = cost(original);
-        for (const [key, coefficient] of p) {
+        // Put a positive term first so a leading -x can be printed as
+        // subtraction instead of multiplying x by the full word mask.
+        const entries = [...p];
+        if (entries[0][1] === full && full !== 1n) {
+            const positive = entries.findIndex(([, c]) => c !== full);
+            if (positive > 0)
+                entries.unshift(...entries.splice(positive, 1));
+        }
+        for (const [key, coefficient] of entries) {
             const factors = key ? key.split(":").map(k => atoms.get(k)) : [];
             const subtract = !!result && !!key && coefficient === full && full !== 1n;
             if (!subtract && (!key || coefficient !== 1n))
@@ -242,32 +250,37 @@ function normalizeBlock(root, width, caseBudget, cache) {
         }
         return result;
     }
-    // A logical right shift needs additional source bits. Track that
-    // dependency down each path before enumerating a single input word.
+    // A mask can bound the source even when the entire product is needed.
+    // A right shift expands that bound again. Every input path must fit.
     function zeroResidue(a, mask) {
-        if (!mask || mask > 255n)
+        if (!mask || checked >= caseBudget)
             return false;
         const names = new Set();
         let bits = 0;
         function lowOnly(n, needed) {
             if (n.type === "variable") {
+                if (needed > 8)
+                    return false;
                 names.add(n.text);
                 bits = Math.max(bits, needed);
             }
             if (n.type === "unary")
                 return lowOnly(n.child, needed);
             if (n.type === "binary") {
+                const m = masked(n);
+                if (m)
+                    return lowOnly(m.value, Math.min(needed, m.mask.toString(2).length));
                 if (n.op === ">>" || n.op === ">>>") {
                     const shift = numberOf(n.right);
                     if (shift === undefined)
                         return false;
-                    return shift >= BigInt(width) || lowOnly(n.left, Math.min(width, needed + Number(shift)));
+                    return shift < BigInt(width) && lowOnly(n.left, Math.min(width, needed + Number(shift)));
                 }
                 return lowOnly(n.left, needed) && lowOnly(n.right, needed);
             }
             return n.type !== "call";
         }
-        if (!lowOnly(a, mask.toString(2).length) || names.size !== 1 || bits > 8)
+        if (!lowOnly(a, mask.toString(2).length) || names.size !== 1)
             return false;
         const cases = 1 << bits;
         if (checked + cases > caseBudget)
@@ -330,6 +343,18 @@ function normalizeBlock(root, width, caseBudget, cache) {
             if (n.type === "binary" && n.op === "^") {
                 collect(n.left, shift, mask);
                 return collect(n.right, shift, mask);
+            }
+            if (n.type === "unary" && n.op === "~") {
+                offset ^= mask;
+                return collect(n.child, shift, mask);
+            }
+            if (n.type === "binary" && n.op === "|") {
+                const [word, bits] = n.left.type === "literal" ? [n.right, n.left] : [n.left, n.right];
+                if (bits.type === "literal") {
+                    const forced = rotate(parseInteger(bits.text), shift) & mask;
+                    offset ^= forced;
+                    return collect(word, shift, mask ^ forced);
+                }
             }
             const m = masked(n);
             if (m)
@@ -395,7 +420,11 @@ function normalizeBlock(root, width, caseBudget, cache) {
             const { op, left, right } = rebuilt;
             best = unrotate(rebuilt) ?? (op === "^" || rotation(rebuilt) ? xorRotations(rebuilt) : rebuilt);
             const count = numberOf(right);
-            if (op === "&" && count !== undefined && zeroResidue(left, count))
+            const m = masked(rebuilt);
+            if (m && m.mask <= 255n && zeroResidue(m.value, m.mask))
+                best = literal(0n);
+            if (op === "*" && left.type === "binary" && right.type === "binary" &&
+                zeroResidue(rebuilt, full))
                 best = literal(0n);
             if (op === "<<" && left.type === "binary" && [">>", ">>>"].includes(left.op) && numberOf(left.right) === count) {
                 best = binary("&", left.left, literal((full << count) & full));
