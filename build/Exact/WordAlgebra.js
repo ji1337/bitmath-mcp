@@ -54,7 +54,7 @@ export function normalizeWord(root, width, caseBudget) {
     function bits(a) {
         if (a.type === "unary" && a.op === "~")
             return add(constant(1n), bits(a.child), -1n);
-        if (a.type !== "binary" || !logic(a.op))
+        if (a.type !== "binary" || !logic(a.op) || rotation(a))
             return atom(a);
         const x = bits(a.left), y = bits(a.right), both = product(x, y, true);
         if (a.op === "&")
@@ -101,35 +101,51 @@ export function normalizeWord(root, width, caseBudget) {
                 put(p, "", coefficient * mask);
                 continue;
             }
-            if (mask !== full)
-                factors.push(literal(mask));
-            const term = factors.reduce((x, y) => binary("&", x, y));
+            const word = factors.reduce((x, y) => binary("&", x, y));
+            // Use the same basis for complementary masks even in products:
+            // (t & ~m) = t - (t & m). Keep the mask with its high bit clear.
+            const complement = mask > (full ^ mask) && mask !== full;
+            if (complement) {
+                atoms.set(show(word), word);
+                put(p, show(word), coefficient);
+                mask ^= full;
+            }
+            const term = mask === full ? word : binary("&", word, literal(mask));
             const name = show(term);
             atoms.set(name, term);
-            put(p, name, coefficient);
+            put(p, name, complement ? -coefficient : coefficient);
         }
         return p;
     }
     function compact(p, original) {
-        // Recover joint terms from their integer expansion, including inside
-        // sums with other terms. Only combine single atoms, never products.
+        // Recover joint terms even with a shared product of other factors:
+        // t*x + t*y - 2*t*(x & y) = t*(x ^ y).
         for (const [key, c] of p) {
-            const both = atoms.get(key);
-            if (both?.type !== "binary" || both.op !== "&")
-                continue;
-            const x = show(both.left), y = show(both.right);
-            const k = p.get(x);
-            if (!k || x === y || k !== p.get(y))
-                continue;
-            const op = c === ((-2n * k) & full) ? "^" : c === (-k & full) ? "|" : undefined;
-            if (!op)
-                continue;
-            p.delete(x);
-            p.delete(y);
-            p.delete(key);
-            const merged = binary(op, both.left, both.right);
-            atoms.set(show(merged), merged);
-            put(p, show(merged), k);
+            const factors = key.split(":");
+            for (const [i, factor] of factors.entries()) {
+                const both = atoms.get(factor);
+                if (both?.type !== "binary" || both.op !== "&")
+                    continue;
+                const replace = (word) => {
+                    const next = factors.slice();
+                    next[i] = show(word);
+                    return next.sort().join(":");
+                };
+                const x = replace(both.left), y = replace(both.right);
+                const k = p.get(x);
+                if (!k || x === y || k !== p.get(y))
+                    continue;
+                const op = c === ((-2n * k) & full) ? "^" : c === (-k & full) ? "|" : undefined;
+                if (!op)
+                    continue;
+                p.delete(x);
+                p.delete(y);
+                p.delete(key);
+                const merged = binary(op, both.left, both.right);
+                atoms.set(show(merged), merged);
+                put(p, replace(merged), k);
+                break;
+            }
         }
         if (p.size > 16 || !p.size)
             return p.size ? original : literal(0n);
@@ -146,24 +162,34 @@ export function normalizeWord(root, width, caseBudget) {
         }
         return terms.reduce((x, y) => binary("+", x, y));
     }
-    // Low k bits of +, -, *, bitwise operations and left shifts depend
-    // only on low k input bits. A right shift would invalidate this bound.
+    // A logical right shift needs additional source bits. Track that
+    // dependency down each path before enumerating a single input word.
     function zeroResidue(a, mask) {
         if (!mask || mask > 255n)
             return false;
         const names = new Set();
-        function lowOnly(n) {
-            if (n.type === "variable")
+        let bits = 0;
+        function lowOnly(n, needed) {
+            if (n.type === "variable") {
                 names.add(n.text);
+                bits = Math.max(bits, needed);
+            }
             if (n.type === "unary")
-                return lowOnly(n.child);
-            if (n.type === "binary")
-                return n.op !== ">>" && n.op !== ">>>" && lowOnly(n.left) && lowOnly(n.right);
+                return lowOnly(n.child, needed);
+            if (n.type === "binary") {
+                if (n.op === ">>" || n.op === ">>>") {
+                    const shift = numberOf(n.right);
+                    if (shift === undefined)
+                        return false;
+                    return shift >= BigInt(width) || lowOnly(n.left, Math.min(width, needed + Number(shift)));
+                }
+                return lowOnly(n.left, needed) && lowOnly(n.right, needed);
+            }
             return n.type !== "call";
         }
-        if (!lowOnly(a) || names.size !== 1)
+        if (!lowOnly(a, mask.toString(2).length) || names.size !== 1 || bits > 8)
             return false;
-        const cases = 1 << mask.toString(2).length;
+        const cases = 1 << bits;
         if (checked + cases > caseBudget)
             return false;
         const [name] = names;
@@ -207,6 +233,37 @@ export function normalizeWord(root, width, caseBudget) {
             return binary(v.op, original, literal(((bits << outer.left) | (bits >> outer.right)) & full));
         }
     }
+    // Rotations distribute over XOR. Count each (word, rotation) modulo two,
+    // without expanding the shifts into a Boolean polynomial.
+    function xorRotations(a) {
+        const terms = new Map();
+        const size = BigInt(width);
+        let offset = 0n;
+        function collect(n, shift) {
+            const r = rotation(n);
+            if (r)
+                return collect(r.value, (shift + r.left) % size);
+            if (n.type === "binary" && n.op === "^") {
+                collect(n.left, shift);
+                return collect(n.right, shift);
+            }
+            if (n.type === "literal") {
+                const value = parseInteger(n.text);
+                offset ^= ((value << shift) | (value >> (size - shift))) & full;
+                return;
+            }
+            const key = shift + ":" + show(n);
+            if (!terms.delete(key))
+                terms.set(key, !shift ? n :
+                    binary("|", binary("<<", n, literal(shift)), binary(">>", n, literal(size - shift))));
+        }
+        collect(a, 0n);
+        const words = [...terms.values()];
+        if (offset || !words.length)
+            words.push(literal(offset));
+        const result = words.reduce((x, y) => binary("^", x, y));
+        return cost(result) < cost(a) ? result : a;
+    }
     function visit(a) {
         if (a.type === "literal" || a.type === "variable" || a.type === "call")
             return a;
@@ -218,7 +275,7 @@ export function normalizeWord(root, width, caseBudget) {
         let best = rebuilt;
         if (rebuilt.type === "binary") {
             const { op, left, right } = rebuilt;
-            best = unrotate(rebuilt) ?? rebuilt;
+            best = unrotate(rebuilt) ?? (op === "^" || rotation(rebuilt) ? xorRotations(rebuilt) : rebuilt);
             const count = numberOf(right);
             if (op === "&" && count !== undefined && zeroResidue(left, count))
                 best = literal(0n);
@@ -230,10 +287,6 @@ export function normalizeWord(root, width, caseBudget) {
                 if (u && v && show(u.value) === show(v.value) && !(u.mask & v.mask)) {
                     best = (u.mask | v.mask) === full ? u.value : binary("&", u.value, literal(u.mask | v.mask));
                 }
-            }
-            if (op === "^" && count !== undefined && left.type === "binary" && left.op === "^" && left.right.type === "literal") {
-                const combined = count ^ parseInteger(left.right.text);
-                best = combined ? binary("^", left.left, literal(combined)) : left.left;
             }
         }
         if (fuel > 0) {

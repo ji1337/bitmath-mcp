@@ -254,7 +254,7 @@ npm ci
 | `unknown` | 超出预算，等价性未确定 |
 | `unsupported` | 含有当前不支持的运算 |
 
-`expression_simplify` 使用相同的位宽和符号设置，将 `left`、`right` 换成一个 `expression`。工具会折叠常量、重建含掩码的线性组合，并化简重复子表达式。下例可以得到 `3 * x + 3 * y + 7 * z + 2`。
+`expression_simplify` 使用相同的位宽和符号设置，将 `left`、`right` 换成一个 `expression`。工具会折叠常量、重建含掩码的线性组合，并化简重复子表达式。对无符号整数，还能抵消循环移位后的异或项，或将 `t*x + t*y - 2*t*(x&y)` 提取公因式化简为 `t*(x^y)`。下例可以得到 `3 * x + 3 * y + 7 * z + 2`。
 
 ```json
 { "width": 16, "signed": false, "overflow": "wrap", "expression": "3*(x^y)+6*(x&y)+7*z+2" }

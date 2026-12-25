@@ -13,7 +13,7 @@ export function synthesize(ast: Ast, names: string[], { width, signed }: Word, a
     const input: Record<string, string> = Object.create(null);
     for (const name of names) input[name] = "0";
     const evaluate = () => evaluateWord(ast, width, signed, input).value;
-    const offset = evaluate();
+    let offset = evaluate();
     const groups = new Map<number, Map<bigint, bigint>>();
     const table = new Array<bigint>(size);
     table[0] = 0n;
@@ -60,10 +60,26 @@ export function synthesize(ast: Ast, names: string[], { width, signed }: Word, a
     const parts: string[] = [];
     // Two complementary masks can share an unmasked base coefficient.
     // This saves one AND and keeps the original bit-position checks.
-    for (const weights of groups.values()) {
+    for (const [subset, weights] of groups) {
         if (weights.size !== 2) continue;
         const [[a, x], [b, y]] = [...weights];
         if ((x ^ y) !== full) continue;
+        // The first group contains bit zero. The other coefficient need
+        // only equal -a modulo the bits visible at its lowest set bit.
+        if (!signed && (((a + b) * (y & -y)) & full) === 0n) {
+            const k = a < 0n ? -a : a;
+            const basis = names.filter((_, i) => subset & (1 << i)).join(" & ");
+            // At bits where 2*k vanishes, toggling the mask changes only
+            // the constant. Prefer a mask that absorbs the entire offset.
+            const ambiguous = (1n << BigInt(width - 1)) / (k & -k);
+            let mask = (a < 0n ? x : y) & (ambiguous - 1n);
+            if (((k * (mask | ambiguous)) & full) === offset) mask |= ambiguous;
+            offset = (offset - k * mask) & full;
+            parts.push((parts.length ? " + " : "") + (k === 1n ? "" : pattern(k) + " * ") +
+                "(" + basis + " ^ " + pattern(mask) + ")");
+            weights.clear();
+            continue;
+        }
         const base = a < 0n && b >= 0n ? b : a;
         const diff = BigInt.asIntN(width, (base === a ? b : a) - base);
         weights.clear();

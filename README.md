@@ -394,7 +394,7 @@ This identity is verified in 97 assignments. For sums of independent bitwise con
 | `unknown` | The budget ran out. Equivalence is undecided. |
 | `unsupported` | An operation lies outside the supported integer subset. |
 
-`expression_simplify` takes the same word settings and one `expression` instead of `left` and `right`. It folds constants, reconstructs masked linear combinations and simplifies repeated subexpressions. For example, the following reduces to `3 * x + 3 * y + 7 * z + 2`.
+`expression_simplify` takes the same word settings and one `expression` instead of `left` and `right`. It folds constants, reconstructs masked linear combinations and simplifies repeated subexpressions. For unsigned words it also cancels rotated XOR terms and factors common products such as `t*x + t*y - 2*t*(x&y)` into `t*(x^y)`. The example below reduces to `3 * x + 3 * y + 7 * z + 2`.
 
 ```json
 { "width": 16, "signed": false, "overflow": "wrap", "expression": "3*(x^y)+6*(x&y)+7*z+2" }

@@ -61,6 +61,42 @@ describe("word expression proofs", () => {
             options, 256)).not.toMatchObject({ equivalent: true });
     });
 
+    it("cancels rotated XOR terms and factors shared products across complementary masks", () => {
+        const options = { signed: false, width: 16, overflow: "wrap" } as const;
+        const rotate = (word: string, n: number) => `(((${word}) << ${n}) | ((${word}) >> ${16 - n}))`;
+        const mixed = rotate(`x ^ ${rotate("y", 5)}`, 13);
+        const check = (a: string, b: string) => expressionEquivalence(a, b, options, 512);
+        expect(check(`${mixed} ^ ${rotate("x", 13)}`, rotate("y", 2)))
+            .toMatchObject({ verified: true, method: "word_algebra" });
+        expect(check(`${mixed} ^ ${rotate("x", 13)}`, rotate("y", 3)))
+            .toMatchObject({ status: "counterexample" });
+        const sum = "(t & 0xa55a)*x + (t & 0x5aa5)*x + t*y - 2*t*(y&x)";
+        expect(expressionSimplify(sum, options, 512, "native"))
+            .toMatchObject({ verified: true, after: { nodes: 5 } });
+        expect(check(sum, "t * (x ^ y)")).toMatchObject({ verified: true });
+    });
+
+    it("includes every bit pulled in by nested logical right shifts in residue proofs", () => {
+        const options = { signed: false, width: 32, overflow: "wrap" } as const;
+        const check = (s: string) => expressionEquivalence(s, "0", options, 512);
+        expect(check("((x*x) & ((x*x) >> 1)) & 4")).toMatchObject({ method: "word_algebra", verified: true });
+        expect(check("(x & ((x >> 2) >>> 3)) & 1")).toMatchObject({ status: "counterexample" });
+        expect(check("(x & ((x >> 4) >>> 7)) & 1")).toMatchObject({ status: "unknown" });
+    });
+
+    it("lifts masked coefficients only at invisible bits and accounts for the XOR offset", () => {
+        const options = { signed: false, width: 8, overflow: "wrap" } as const;
+        const run = (s: string) => expressionSimplify(s, options, 512, "native");
+        expect(run("3*x - 22*(x&15) + 29 + y")).toMatchObject({
+            expression: "0x13 * (x ^ 0xf) + y", verified: true });
+        expect(run("3*x - 22*(x&15) + 157 + y")).toMatchObject({
+            expression: "0x13 * (x ^ 0x8f) + y", verified: true });
+        expect(run("6*x - 12*(x&7) + 42 + y")).toMatchObject({
+            expression: "0x6 * (x ^ 0x7) + y", verified: true });
+        expect(expressionEquivalence("3*x - 21*(x&15) + 29", "19*(x ^ 15)", options, 512))
+            .toMatchObject({ status: "counterexample" });
+    });
+
     it("compares bounded algebraic rewrites against independent small-word evaluation", () => {
         let seed = 0x51da42;
         const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
