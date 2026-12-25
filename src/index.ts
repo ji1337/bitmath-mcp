@@ -105,7 +105,7 @@ function registerLegacyTools(add: ToolAdder) {
 }
 
 export default function createServer(options: ServerOptions = {}) {
-    const mathServer = new Server({ name: "math", version }, { instructions: INSTRUCTIONS, capabilities: { tools: {} } });
+    const mathServer = new Server({ name: "bitmath-mcp", version }, { instructions: INSTRUCTIONS, capabilities: { tools: {} } });
     const toolset = toolsetRegistrar(mathServer, parseToolsets(options.toolsets ?? process.env.MATH_MCP_TOOLSETS));
     registerExactTools(toolset);
     registerLegacyTools(toolset("legacy"));

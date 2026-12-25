@@ -1,9 +1,10 @@
 <h1 align="center">
-  <img src=".github/math-mcp.png" width="100%" alt="math-mcp — Exact arithmetic for binary analysis">
+  <img src=".github/bitmath-mcp.png" width="100%" alt="bitmath-mcp — Exact arithmetic for binary analysis">
 </h1>
 
 <p align="center">
-  <a href="https://github.com/ji1337/math-mcp/actions/workflows/ci.yml"><img src="https://github.com/ji1337/math-mcp/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status for main"></a>
+  <a href="https://github.com/ji1337/bitmath-mcp/actions/workflows/ci.yml"><img src="https://github.com/ji1337/bitmath-mcp/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status for main"></a>
+  &nbsp; <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
@@ -14,30 +15,44 @@
   <a href="#development">Development</a>
 </p>
 
-**Math MCP** is a local [Model Context Protocol](https://modelcontextprotocol.io/) server for agents working with binary data. It decodes bytes, converts addresses and checks structure layouts. Results keep raw bits alongside interpreted values and flag lost precision.
+**bitmath-mcp** gives AI agents a local way to check arithmetic against binary data. It builds on [Math MCP](https://github.com/EthanHenrickson/math-mcp) with fixed-width integers, byte-order checks, address calculations and structure layout validation.
+
+**Do the bytes `12 34` match the 16-bit value `0x1234` on a little-endian machine?** Ask `integer_view` to check both observations in one call.
+
+```json
+{ "bits": "0x1234", "width": 16, "expected": { "bytes": "12 34", "endianness": "little" } }
+```
+
+| Check | Result |
+| --- | --- |
+| Byte count | Pass · two bytes |
+| Byte order | Fail · `0x1234` requires `34 12` in little-endian order |
+
+The tool returns `ok: true` and `valid: false`. The agent can tell you exactly which assumption to revisit.
 
 ## Quick start
 
-Install [Node.js LTS](https://nodejs.org/) with npm, then run these commands in the directory where you want the checkout.
+Install [Node.js LTS](https://nodejs.org/) with npm. Run the prebuilt server directly from the GitHub release with no checkout or build step.
 
 ```sh
-git clone https://github.com/ji1337/math-mcp.git
-cd math-mcp
-npm ci
+npx -y https://github.com/ji1337/bitmath-mcp/archive/v0.4.0.tar.gz
 ```
 
-The repository includes the compiled server. Configure your client to launch `node` with the **absolute path** to `build/index.js`. Replace the example path with your checkout and restart the MCP connection. The server uses **stdio** and waits for JSON-RPC messages on stdin.
+The server waits for MCP messages on **stdio**. For normal use, let your client start it with one of the configurations below. The first launch needs network access to download the package and dependencies.
 
 ### Codex
 
-Add this table to `~/.codex/config.toml`. Uncomment the last line for a smaller tool catalog. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp#configure-with-configtoml)
+Add this table to [`~/.codex/config.toml`](https://developers.openai.com/codex/mcp/#configure-with-configtoml) and reconnect.
 
 ```toml
-[mcp_servers.math-mcp]
-command = "node"
-args = ["D:/Projects/math-mcp/build/index.js"]
+[mcp_servers.bitmath-mcp]
+command = "npx"
+args = ["-y", "https://github.com/ji1337/bitmath-mcp/archive/v0.4.0.tar.gz"]
+startup_timeout_sec = 60
 # env = { MATH_MCP_TOOLSETS = "integer,address,expression" }
 ```
+
+**Recommended for binary analysis** — uncomment the `env` line to load only integer, address and expression tools. Leave it commented for the full default catalog.
 
 <details>
 <summary>Clients that use mcpServers JSON</summary>
@@ -45,9 +60,9 @@ args = ["D:/Projects/math-mcp/build/index.js"]
 ```json
 {
   "mcpServers": {
-    "math-mcp": {
-      "command": "node",
-      "args": ["/absolute/path/to/math-mcp/build/index.js"]
+    "bitmath-mcp": {
+      "command": "npx",
+      "args": ["-y", "https://github.com/ji1337/bitmath-mcp/archive/v0.4.0.tar.gz"]
     }
   }
 }
@@ -61,9 +76,9 @@ args = ["D:/Projects/math-mcp/build/index.js"]
 ```json
 {
   "mcp": {
-    "math-mcp": {
+    "bitmath-mcp": {
       "type": "local",
-      "command": ["node", "/absolute/path/to/math-mcp/build/index.js"]
+      "command": ["npx", "-y", "https://github.com/ji1337/bitmath-mcp/archive/v0.4.0.tar.gz"]
     }
   }
 }
@@ -71,20 +86,31 @@ args = ["D:/Projects/math-mcp/build/index.js"]
 
 </details>
 
-To try the connection, ask your agent to use `integer_view` on `0xfffe` with a width of 16 bits. It should report **−2 signed** and **65534 unsigned**.
+<details>
+<summary>Local checkout and existing installations</summary>
+
+```sh
+git clone https://github.com/ji1337/bitmath-mcp.git
+cd bitmath-mcp
+npm ci
+```
+
+Set the client command to `node` and pass the absolute path to `build/index.js` as its only argument. The compiled server is included. Existing checkouts can keep their folder name, client alias and `MATH_MCP_TOOLSETS` settings. To update the Git remote, run `git remote set-url origin https://github.com/ji1337/bitmath-mcp.git`.
+
+</details>
 
 > [!TIP]
-> Even when Math MCP is available, agents may perform calculations without calling it. For consistent use, include the following instruction in your prompt or add it to your project's `AGENTS.md` for future sessions.
+> Agents may skip available tools. Include this instruction in your prompt or project `AGENTS.md` for consistent use.
 >
-> “Use Math MCP for all calculations and numeric conversions it supports, including intermediate steps.”
+> “Use bitmath-mcp for supported calculations and conversions, including intermediate steps. Check warnings and validation results before relying on the answer.”
 
 ## Working with binary data
 
-Each JSON example below contains the **arguments** for the named tool. Get the original bytes, types, instruction boundaries and image base from your debugger, IDA database or file first. Math MCP performs calculations locally and has no connection to those sources.
+Each JSON example below contains the **arguments** for the named tool. Get the original bytes, types, instruction boundaries and image base from your debugger, IDA database or file first. bitmath-mcp performs calculations locally and has no connection to those sources.
 
 ### Decode bytes and check the interpretation
 
-Call `bytes_to_int` with bytes in memory order. Specifying `width` checks the byte count. If omitted, the tool derives it from the bytes and records it in `inputValidation.derived`.
+Call `bytes_to_int` with bytes in memory order. Both `bytes_to_int` and `bytes_to_int_array` warn when a single multi-byte token looks like an integer. For example, `0x1234` means bytes `12 34`, which decode to `0x3412` in little-endian order. Specifying `width` checks the byte count. If omitted, the tool derives it from the bytes and records it in `inputValidation.derived`.
 
 ```json
 {
@@ -142,6 +168,8 @@ Set `strict: true` on the following tools when defaults could change the interpr
 Use `virtual_address`, `relative_virtual_address` or `file_offset` for `valueKind`. The tool checks the declared kind against the conversion direction. `file_rva` maps only the file-backed range of the supplied section.
 
 For `relative_target`, supply the address immediately after the instruction. Use `signed_displacement` for a signed value or `raw_bits` for an encoded pattern. Supply `displacementWidth` for raw bits and for nonnegative values with a `0x`, `0b` or `0o` prefix. The address and displacement can have different widths.
+
+Out-of-range targets raise `OUT_OF_RANGE` by default. Set `"overflow": "wrap"` only when the target wraps at the address width. For a 32-bit instruction end of `0xfffffffc` and a signed displacement of `8`, the result is `0x4`. The tool reports `overflowed: true`, `informationLoss: true` and the original sum in `unwrapped`. Input range checks still apply.
 
 > [!IMPORTANT]
 > `ok` means the calculation completed. `valid` tells you whether the supplied constraints passed. The caller is responsible for verifying the source data.
@@ -261,4 +289,4 @@ Run `npm run typecheck` and `npm test` after editing TypeScript. Run `npm run bu
 
 ---
 
-Math MCP is based on [EthanHenrickson/math-mcp](https://github.com/EthanHenrickson/math-mcp). The `int_convert` tool was adapted from [IDA Pro MCP](https://github.com/mrexodia/ida-pro-mcp). [MIT license](LICENSE)
+bitmath-mcp is based on [EthanHenrickson/math-mcp](https://github.com/EthanHenrickson/math-mcp). The `int_convert` tool was adapted from [IDA Pro MCP](https://github.com/mrexodia/ida-pro-mcp). [MIT license](LICENSE)

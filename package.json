@@ -1,11 +1,11 @@
 {
-  "name": "math-mcp",
-  "version": "0.3.0",
+  "name": "bitmath-mcp",
+  "version": "0.4.0",
   "main": "build/index.js",
   "bin": {
+    "bitmath-mcp": "build/index.js",
     "math-mcp": "build/index.js"
   },
-  "module": "src/index.ts",
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node -e \"require('fs').chmodSync('build/index.js', '755')\"",
@@ -14,13 +14,18 @@
     "test": "npx vitest run src/",
     "typecheck": "tsc --noEmit"
   },
-  "keywords": [],
+  "keywords": ["mcp", "binary-analysis", "reverse-engineering", "bigint", "exact-arithmetic"],
   "files": [
     "build"
   ],
-  "author": "",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ji1337/bitmath-mcp.git"
+  },
+  "homepage": "https://github.com/ji1337/bitmath-mcp#readme",
+  "bugs": "https://github.com/ji1337/bitmath-mcp/issues",
   "license": "MIT",
-  "description": "Local MCP server for exact arithmetic, bit-level operations, and reverse engineering.",
+  "description": "Local MCP server for exact arithmetic and binary data validation in AI agents.",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "zod": "^4.6.7"
