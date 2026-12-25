@@ -297,6 +297,23 @@ describe("MCP exact tools", () => {
         expect(await errorOf(client, name, { ...options, width: 64, expression: fn("a") })).toMatchObject({ code: "INVALID_ARGUMENTS" });
     });
 
+    it("requires an explicit 64-bit C model and refuses undefined or ambiguous operations", async () => {
+        const client = await connectedClient("symbolic");
+        const name = "expression_simplify";
+        const word = { width: 64, signed: false, overflow: "wrap", solver: "native", syntax: "c_uint64" };
+        const fn = (s: string) => `uint64_t f(uint64_t x) { return ${s}; }`;
+        const run = async (s: string) => (await client.callTool({ name, arguments: { ...word, expression: fn(s) } })).structuredContent;
+        expect(await run("((uint64_t)(int32_t)x - (uint64_t)(uint32_t)x) ^ ((uint64_t)((int32_t)x >> 31) << 32)"))
+            .toMatchObject({ verified: true, expression: "0", cAssumptions: expect.any(Array) });
+        for (const s of ["(int32_t)x + 1", "(int64_t)x + (uint32_t)x", "(int32_t)x << 1", "(uint32_t)x >> 32",
+            "x >> 64", "x << x", "x + 1L", "x + 0x10000000000000000ULL", "x + 010", "x / 2", "x++", "g(x)"]) {
+            expect(await run(s), s).toMatchObject({ verified: false, status: "unsupported" });
+        }
+        for (const invalid of [{ width: 32 }, { signed: true }]) {
+            expect(await errorOf(client, name, { ...word, ...invalid, expression: fn("x") })).toMatchObject({ code: "INVALID_ARGUMENTS" });
+        }
+    });
+
     it("splits large symbolic inputs without changing ordinary evaluation limits", async () => {
         const client = await connectedClient("default,symbolic");
         const word = { width: 32, signed: false, overflow: "wrap", solver: "native" };

@@ -402,7 +402,7 @@ This identity is verified in 97 assignments. For sums of independent bitwise con
 
 Use integer literals, names, parentheses, `+ - * & | ^ ~` and literal shift counts. `>>` uses the declared signedness and `>>>` always shifts logically. Both tools require `width`, `signed` and `overflow: "wrap"`. Built-in checks default to 16,384 assignments, with a maximum of 65,536 and a separate node budget. Reconstruction considers up to 12 variables within that budget. `unchanged` does not imply minimality.
 
-**C input** · `expression_simplify` accepts one function as text with `syntax: "c_uint32"`. No compilation or file access is involved. The result is a word expression and lists variables eliminated by the simplification.
+**C input** · `expression_simplify` accepts one function as text with `syntax: "c_uint32"` or `"c_uint64"`. No compilation or file access is involved. The result is a word expression and lists variables eliminated by the simplification.
 
 ```json
 {
@@ -412,7 +412,11 @@ Use integer literals, names, parentheses, `+ - * & | ^ ~` and literal shift coun
 }
 ```
 
-This returns `x`. Use only `uint32_t` parameters and one return statement, with 32-bit C integers and literal shift counts below 32. Decimal and hexadecimal literals may have a U suffix. Macros, casts, calls, signed-only arithmetic and local declarations are outside this subset. Symbolic inputs allow 16,384 characters each and 8,192 tokens per expression. Regular `evaluate` keeps its 4,096-character and 256-token limits.
+This returns `x`. Match all parameters and the return type to the selected unsigned width. Use one return statement and literal shift counts below the left operand's width. Macros, calls and local declarations are unsupported. The 32-bit mode accepts decimal and hexadecimal literals with an optional U suffix and no casts.
+
+With `"syntax": "c_uint64", "width": 64, "signed": false`, use `uint64_t` parameters, U/LL/ULL literals and explicit `int32_t`, `uint32_t`, `int64_t` or `uint64_t` casts. For example, `(uint64_t)(int32_t)x` sign-extends the low 32 bits. The returned `cAssumptions` specify 32-bit int, 64-bit long long, two's-complement narrowing and arithmetic signed right shifts. Signed binary arithmetic and signed left shifts are rejected. Verification compares the translated word expression to the simplified result under these assumptions.
+
+Symbolic inputs and translated expressions allow 16,384 characters and 8,192 tokens per expression. Regular `evaluate` keeps its 4,096-character and 256-token limits.
 
 Pass the entire function with `solver: "native"`. Large unsigned expressions are split at operator boundaries. The simplifier reuses repeated subexpressions and tracks forced or inverted bits through masked XOR shifts. For products that depend on at most eight low bits of one input, it can prove a zero result by checking every residue. When present, `blocks` counts processed blocks and `projections` counts replacements proved by local decision diagrams. A final check still compares the original expression with the result.
 

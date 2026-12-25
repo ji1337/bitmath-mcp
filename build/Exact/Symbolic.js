@@ -24,10 +24,9 @@ function inspect(text, options) {
         }
         if (node.type === "call")
             throw new NumericError("UNSUPPORTED", `Unsupported function: ${node.name}`);
-        const key = show(node);
-        if (seen.has(key))
+        if (seen.has(node))
             repeated++;
-        seen.add(key);
+        seen.add(node);
         if (node.type === "unary") {
             if (node.op === "!")
                 throw new NumericError("UNSUPPORTED", "Boolean negation is not a word operation");
@@ -221,10 +220,11 @@ export function expressionSimplify(expression, options, maxCases, solver, syntax
     let info;
     let input;
     try {
-        if (syntax === "c_uint32") {
-            if (options.signed || options.width !== 32)
-                throw new NumericError("INVALID_ARGUMENTS", "c_uint32 requires width 32 and signed false");
-            input = unsignedReturn(expression);
+        if (syntax) {
+            const width = syntax === "c_uint32" ? 32 : 64;
+            if (options.signed || options.width !== width)
+                throw new NumericError("INVALID_ARGUMENTS", `${syntax} requires width ${width} and signed false`);
+            input = unsignedReturn(expression, width);
             expression = input.expression;
         }
         info = inspect(expression, options);
@@ -234,6 +234,7 @@ export function expressionSimplify(expression, options, maxCases, solver, syntax
     }
     const facts = { ...base, before: summary(info), variables: info.names,
         ...(input ? { syntax, functionName: input.functionName, parameters: input.parameters } : {}),
+        ...(syntax === "c_uint64" ? { cAssumptions: ["32-bit int", "64-bit long long", "two's-complement signed casts truncate to low bits", "arithmetic signed right shift"] } : {}),
         ...(info.warnings.length ? { warnings: info.warnings } : {}) };
     let budget = Math.min(maxCases, Math.floor(1_000_000 / (2 * info.nodes)));
     let blocks = 0, projections = 0;

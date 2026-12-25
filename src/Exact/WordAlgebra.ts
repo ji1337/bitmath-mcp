@@ -32,7 +32,7 @@ export function normalizeWord(root: Ast, width: number, caseBudget: number, nati
     }
     let checked = 0, blocks = 0, limited = false, projections = 0, attempts = 0;
     const maxBlocks = Math.min(48, 2 * Math.ceil(size(root) / 64) + (native ? 5 : 1));
-    function project(n: Ast): Ast {
+    function project(n: Ast, available: number): Ast {
         if (!native || width > 128 || attempts >= 10 || size(n) < 5 || size(n) > 128) return n;
         const names = new Set<string>();
         function collect(a: Ast) {
@@ -42,6 +42,17 @@ export function normalizeWord(root: Ast, width: number, caseBudget: number, nati
         }
         collect(n);
         if (names.size > 6) return n;
+        // Quickly reject blocks that cannot be a variable or a constant.
+        // These probes never establish equality. Only the diagram can do so.
+        if (available >= 2 && names.size) {
+            const input = Object.fromEntries([...names].map(name => [name, "0"]));
+            const zero = evaluateWord(n, width, false, input).value;
+            let probe = 2n;
+            for (const name of names) input[name] = String(BigInt.asUintN(width, probe++));
+            const sample = evaluateWord(n, width, false, input).value;
+            checked += 2;
+            if (zero !== sample && (zero !== 0n || !Object.values(input).includes(String(sample)))) return n;
+        }
         attempts++;
         const simpler = simpleWord(n, width, [...names]);
         if (simpler) projections++;
@@ -69,7 +80,7 @@ export function normalizeWord(root: Ast, width: number, caseBudget: number, nati
         const result = normalizeBlock(input, width, allowance - (checked - start), cache);
         checked += result.checked;
         limited ||= result.limited;
-        const best = project(result.ast);
+        const best = project(result.ast, allowance - (checked - start));
         cache.set(key, best);
         return best;
     }
@@ -167,6 +178,41 @@ function normalizeBlock(root: Ast, width: number, caseBudget: number, cache: Map
     }
 
     function compact(p: Poly, original: Ast) {
+        // A scale divisible by 2^k moves a logical right shift into the
+        // coefficient. Clear the discarded bits before combining like terms.
+        for (const key of [...p.keys()]) {
+            const c = p.get(key);
+            if (!c) continue;
+            const shift = atoms.get(key);
+            if (shift?.type !== "binary" || ![">>", ">>>"].includes(shift.op)) continue;
+            const k = numberOf(shift.right)!;
+            if (!k || k >= BigInt(width) || (c & ((1n << k) - 1n))) continue;
+            const m = masked(shift.left);
+            const keep = (m?.mask ?? full) & (full << k);
+            const factor = BigInt.asIntN(width, c) >> k;
+            p.delete(key);
+            if (keep) {
+                const value = binary("&", m?.value ?? shift.left, literal(keep));
+                for (const [name, weight] of arithmetic(value)) put(p, name, weight * factor);
+            }
+        }
+        // A signed field contributes its magnitude bits minus its sign bit.
+        // (x & m) - 2*(x & sign) = (x & (m ^ sign)) - (x & sign).
+        for (const [key, c] of p) {
+            if (c !== full - 1n || !c) continue;
+            const term = atoms.get(key);
+            const bit = term && masked(term);
+            if (!bit || !bit.mask || (bit.mask & (bit.mask - 1n))) continue;
+            const field = binary("&", bit.value, literal(2n * bit.mask - 1n));
+            const name = show(field);
+            if (p.get(name) !== 1n) continue;
+            p.delete(name);
+            p.delete(key);
+            const magnitude = binary("&", bit.value, literal(bit.mask - 1n));
+            atoms.set(show(magnitude), magnitude);
+            put(p, show(magnitude), 1n);
+            put(p, key, -1n);
+        }
         // Recover joint terms even with a shared product of other factors:
         // t*x + t*y - 2*t*(x & y) = t*(x ^ y).
         for (const [key, c] of p) {

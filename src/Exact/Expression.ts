@@ -67,7 +67,7 @@ function expected(what: string, token: Token) {
 
 class Parser {
     private index = 0;
-    constructor(private readonly tokens: Token[]) {}
+    constructor(private readonly tokens: Token[], private readonly cWords = false, private readonly parseDepth = 64) {}
     private peek() { return this.tokens[this.index]; }
     private take(text?: string) {
         const token = this.tokens[this.index];
@@ -82,7 +82,7 @@ class Parser {
         return result;
     }
     private expression(minPrecedence: number, depth: number): Ast {
-        if (depth > 64) throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
+        if (depth > this.parseDepth) throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
         let left = this.primary(depth + 1);
         while (this.peek().type === "op") {
             const op = this.peek().text, rank = precedence[op];
@@ -92,11 +92,23 @@ class Parser {
         return left;
     }
     private primary(depth: number): Ast {
-        if (depth > 64) throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
+        if (depth > this.parseDepth) throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
         const token = this.take();
+        if (this.cWords && token.text === "(" && /^(?:u?int(?:32|64)_t)$/.test(this.peek().text)
+            && this.tokens[this.index + 1]?.text === ")") {
+            const op = this.take().text;
+            this.take(")");
+            return { type: "unary", op, child: this.primary(depth + 1) };
+        }
         if (token.text === "(") { const inner = this.expression(0, depth + 1); this.take(")"); return inner; }
         if (token.type === "op" && ["+", "-", "~", "!"].includes(token.text)) return { type: "unary", op: token.text, child: this.expression(POWER_RANK, depth + 1) };
-        if (token.type === "number") return { type: "literal", text: token.text };
+        if (token.type === "number") {
+            let text = token.text;
+            if (this.cWords && this.peek().type === "name" && this.peek().offset === token.offset + text.length) {
+                text += this.take().text;
+            }
+            return { type: "literal", text };
+        }
         if (token.type === "name") {
             if (this.peek().text !== "(") return { type: "variable", text: token.text };
             this.take("("); const args: Ast[] = [];
@@ -536,20 +548,36 @@ export function parseExpression(expression: string) {
     return new Parser(lex(expression, evaluationLimits)).parse();
 }
 
-export function parseWordExpression(expression: string) {
-    const ast = new Parser(lex(expression, SYMBOLIC_LIMITS)).parse();
+export function parseWordExpression(expression: string, cWords = false) {
+    // Rendered binary nodes can use three parser frames per tree level.
+    const ast = new Parser(lex(expression, SYMBOLIC_LIMITS), cWords, 3 * 64 + 1).parse();
     // A flat left-associative chain can exceed the tree depth limit without
     // deep parser recursion. Check before any recursive rendering or C checks.
-    function checkDepth(node: Ast, depth: number) {
+    // Intern exact syntax within this parse only. Cast and literal suffixes
+    // remain part of the key until C type conversions have been resolved.
+    const ids = new Map<string, number>(), nodes: Ast[] = [];
+    function intern(node: Ast, depth: number): number {
         if (depth > 64) throw new NumericError("EXPRESSION_TOO_COMPLEX", "Expression nesting is too deep");
-        if (node.type === "unary") checkDepth(node.child, depth + 1);
-        if (node.type === "binary") {
-            checkDepth(node.left, depth + 1);
-            checkDepth(node.right, depth + 1);
-        }
+        let key: string;
+        if (node.type === "unary") {
+            const child = intern(node.child, depth + 1);
+            node.child = nodes[child];
+            key = `u:${node.op}:${child}`;
+        } else if (node.type === "binary") {
+            const left = intern(node.left, depth + 1), right = intern(node.right, depth + 1);
+            node.left = nodes[left];
+            node.right = nodes[right];
+            key = `b:${node.op}:${left}:${right}`;
+        } else if (node.type === "call") {
+            throw new NumericError("UNSUPPORTED", `Unsupported function: ${node.name}`);
+        } else key = node.type + ":" + node.text;
+        const existing = ids.get(key);
+        if (existing !== undefined) return existing;
+        const id = nodes.push(node) - 1;
+        ids.set(key, id);
+        return id;
     }
-    checkDepth(ast, 0);
-    return ast;
+    return nodes[intern(ast, 0)];
 }
 
 // The symbolic tools use the same literal, signed mask and wrap semantics as evaluate.

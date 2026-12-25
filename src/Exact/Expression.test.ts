@@ -1,9 +1,53 @@
 import { describe, expect, it } from "vitest";
-import { evaluateExpression, evaluateWord, parseExpression, show } from "./Expression.js";
+import { evaluateExpression, evaluateWord, parseExpression, parseWordExpression, show } from "./Expression.js";
+import { unsignedReturn } from "./WordInput.js";
 import { expressionEquivalence, expressionSimplify } from "./Symbolic.js";
 import { normalizeWord } from "./WordAlgebra.js";
 
 describe("word expression proofs", () => {
+    it("shares identical syntax without conflating cast types or literal suffixes", () => {
+        const tree = parseWordExpression("((int32_t)a + 1U) ^ ((int32_t)a + 1U)", true);
+        if (tree.type !== "binary") throw new Error("Missing operands");
+        expect(tree.left).toBe(tree.right);
+        for (const text of ["(int32_t)a ^ (uint32_t)a", "1U + 1ULL", "(a-b) ^ (b-a)"]) {
+            const other = parseWordExpression(text, true);
+            if (other.type !== "binary") throw new Error("Missing operands");
+            expect(other.left).not.toBe(other.right);
+        }
+    });
+
+    it("preserves the C operand width for casts, shifts and multiplication", () => {
+        const value = (expr: string, x: bigint) => {
+            const formula = unsignedReturn(`uint64_t f(uint64_t x) { return ${expr}; }`, 64);
+            return evaluateWord(parseWordExpression(formula.expression), 64, false, { x: String(x) }).value;
+        };
+        for (const x of [0n, 1n, 0x7fffffffn, 0x80000000n, 0xffffffffn, 0x1234567880000000n,
+            0x7fffffffffffffffn, 0x8000000000000000n, 0xffffffffffffffffn]) {
+            const u32 = BigInt.asUintN(32, x), i32 = BigInt.asIntN(32, x);
+            const u64 = (v: bigint) => BigInt.asUintN(64, v);
+            expect(value("(uint64_t)(int32_t)x", x)).toBe(u64(i32));
+            expect(value("(uint64_t)(uint32_t)x", x)).toBe(u32);
+            expect(value("(uint64_t)((int32_t)x >> 1)", x)).toBe(u64(i32 >> 1n));
+            expect(value("(int64_t)(int32_t)x >> 63", x)).toBe(u64(i32 >> 31n));
+            expect(value("(int64_t)x >> 63", x)).toBe(u64(BigInt.asIntN(64, x) >> 63n));
+            expect(value("(uint32_t)x >> 31", x)).toBe(u32 >> 31n);
+            expect(value("(uint32_t)x * (uint32_t)x", x)).toBe(BigInt.asUintN(32, x*x));
+            expect(value("(uint64_t)(uint32_t)x * (uint32_t)x", x)).toBe(u32*u32);
+            expect(value("((uint32_t)x + 1U) >> 1", x)).toBe(BigInt.asUintN(32, x+1n) >> 1n);
+            expect(value("((uint32_t)x + 1ULL) >> 1", x)).toBe((u32+1n) >> 1n);
+            expect(value("(int32_t)x + 0xffffffffffffffffULL", x)).toBe(u64(i32-1n));
+        }
+    });
+
+    it("moves only exact multiples of a logical shift into a mask", () => {
+        const options = { signed: false, width: 64, overflow: "wrap" } as const;
+        const check = (a: string, b: string) => expressionEquivalence(a, b, options, 128, "native");
+        expect(check("((x & 0xffffffff) >> 31) << 32", "2*(x & 0x80000000)")).toMatchObject({ verified: true });
+        expect(check("((x & 0xffffffff) >> 31) << 30", "x & 0x80000000")).toMatchObject({ status: "counterexample" });
+        expect(check("(x & 0xffff) - 2*(x & 0x8000)", "(x & 0x7fff) - (x & 0x8000)"))
+            .toMatchObject({ verified: true });
+    });
+
     it("proves general word identities with decision diagrams and replays differing bits", () => {
         const options = { width: 32, signed: true, overflow: "wrap" } as const;
         const prove = (left: string, right: string) => expressionEquivalence(left, right, options, 1, "bdd");

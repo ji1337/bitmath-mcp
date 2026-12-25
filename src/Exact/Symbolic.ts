@@ -16,7 +16,7 @@ type Info = { ast: Ast; shape: Shape; nodes: number; repeated: number; names: st
 // can mix positions, so it must not inherit this property.
 function inspect(text: string, options: Options): Info {
     const ast = parseWordExpression(text);
-    const names = new Set<string>(), seen = new Set<string>();
+    const names = new Set<string>(), seen = new Set<Ast>();
     let nodes = 0, repeated = 0;
     function visit(node: Ast): Shape {
         nodes++;
@@ -27,9 +27,8 @@ function inspect(text: string, options: Options): Info {
             return "bitwise";
         }
         if (node.type === "call") throw new NumericError("UNSUPPORTED", `Unsupported function: ${node.name}`);
-        const key = show(node);
-        if (seen.has(key)) repeated++;
-        seen.add(key);
+        if (seen.has(node)) repeated++;
+        seen.add(node);
         if (node.type === "unary") {
             if (node.op === "!") throw new NumericError("UNSUPPORTED", "Boolean negation is not a word operation");
             const shape = visit(node.child);
@@ -189,14 +188,15 @@ function reduce(info: Info, { width, signed }: Options): Ast {
     return visit(info.ast).node;
 }
 
-export function expressionSimplify(expression: string, options: Options, maxCases: number, solver?: Solver, syntax?: "c_uint32") {
+export function expressionSimplify(expression: string, options: Options, maxCases: number, solver?: Solver, syntax?: "c_uint32" | "c_uint64") {
     const base = { kind: "expression_simplify", ...options };
     let info: Info;
     let input: ReturnType<typeof unsignedReturn> | undefined;
     try {
-        if (syntax === "c_uint32") {
-            if (options.signed || options.width !== 32) throw new NumericError("INVALID_ARGUMENTS", "c_uint32 requires width 32 and signed false");
-            input = unsignedReturn(expression);
+        if (syntax) {
+            const width = syntax === "c_uint32" ? 32 : 64;
+            if (options.signed || options.width !== width) throw new NumericError("INVALID_ARGUMENTS", `${syntax} requires width ${width} and signed false`);
+            input = unsignedReturn(expression, width);
             expression = input.expression;
         }
         info = inspect(expression, options);
@@ -204,6 +204,7 @@ export function expressionSimplify(expression: string, options: Options, maxCase
     catch (error) { return { ...base, ...unsupported(error) }; }
     const facts = { ...base, before: summary(info), variables: info.names,
         ...(input ? { syntax, functionName: input.functionName, parameters: input.parameters } : {}),
+        ...(syntax === "c_uint64" ? { cAssumptions: ["32-bit int", "64-bit long long", "two's-complement signed casts truncate to low bits", "arithmetic signed right shift"] } : {}),
         ...(info.warnings.length ? { warnings: info.warnings } : {}) };
     let budget = Math.min(maxCases, Math.floor(1_000_000 / (2 * info.nodes)));
     let blocks = 0, projections = 0;

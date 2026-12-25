@@ -43,7 +43,7 @@ function registerSymbolicTools(add) {
     }, ({ left, right, maxCases = 16384, solver, ...word }) => expressionEquivalence(left, right, word, maxCases, solver));
     add("expression_simplify", "Simplify fixed-width expressions, including masked XOR shifts and large unsigned products. Use solver native for automatic subexpression proofs and a final check. Unchanged does not imply minimality.", {
         ...options, expression: formula(),
-        syntax: z.literal("c_uint32").optional().describe("For one uint32_t function with uint32_t parameters and one return. Pass source text, not a path. Omit for formulas.")
+        syntax: z.enum(["c_uint32", "c_uint64"]).optional().describe("One same-width unsigned C function with one return. c_uint64 allows 32/64-bit casts with two's-complement truncation and arithmetic signed right shift. Pass source text, not a path.")
     }, ({ expression, maxCases = 16384, solver, syntax, ...word }) => expressionSimplify(expression, word, maxCases, solver, syntax));
 }
 function registerIntegerTools(add) {

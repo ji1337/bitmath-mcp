@@ -1,26 +1,29 @@
-import { parseWordExpression } from "./Expression.js";
+import { parseWordExpression, show } from "./Expression.js";
 import { NumericError, parseInteger } from "./Numeric.js";
-// A deliberately narrow C input format. Parse text only: no compiler, file
-// access, preprocessing, calls or statements other than one return.
-export function unsignedReturn(source) {
-    const fail = (message) => { throw new NumericError("UNSUPPORTED", message); };
+function fail(message) { throw new NumericError("UNSUPPORTED", message); }
+// Parse text only: no compiler, file access, preprocessing or additional statements.
+export function unsignedReturn(source, width = 32) {
     if (source.includes("\\"))
         fail("C line continuations and escapes are not supported");
     const clean = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, " ");
-    const match = clean.match(/^\s*(?:#\s*include\s*<stdint\.h>[ \t]*[\r\n]+\s*)?(?:static\s+)?(?:inline\s+)?uint32_t\s+([a-zA-Z_]\w*)\s*\(([^()]*)\)\s*\{\s*return\b([^;{}]+);\s*\}\s*$/);
-    if (!match)
-        return fail("Expected one uint32_t function with a single return expression");
+    const match = clean.match(/^\s*(?:#\s*include\s*<stdint\.h>[ \t]*[\r\n]+\s*)?(?:static\s+)?(?:inline\s+)?(uint(?:32|64)_t)\s+([a-zA-Z_]\w*)\s*\(([^()]*)\)\s*\{\s*return\b([^;{}]+);\s*\}\s*$/);
+    if (!match || match[1] !== `uint${width}_t`)
+        return fail(`Expected one uint${width}_t function with a single return expression`);
+    const [, type, functionName, args, body] = match;
     const parameters = new Set();
-    if (match[2].trim() !== "void")
-        for (const decl of match[2].split(",")) {
-            const name = decl.trim().match(/^uint32_t\s+([a-zA-Z_]\w*)$/)?.[1];
-            if (!name || parameters.has(name))
-                return fail("Expected distinct uint32_t parameters");
+    if (args.trim() !== "void")
+        for (const decl of args.split(",")) {
+            const param = decl.trim().match(/^(uint(?:32|64)_t)\s+([a-zA-Z_]\w*)$/);
+            if (!param || param[1] !== type || parameters.has(param[2]) || /^u?int(?:32|64)_t$/.test(param[2]))
+                return fail(`Expected distinct ${type} parameters`);
+            const name = param[2];
             parameters.add(name);
         }
-    const text = match[3].trim();
+    const text = body.trim();
     if (/\+\+|--|>>>|\*\*/.test(text))
         return fail("Only side-effect-free C word operators are supported");
+    if (width === 64)
+        return { expression: lower64(parseWordExpression(text, true), parameters), functionName, parameters: [...parameters] };
     const expression = text.replace(/\b(0[xX][a-fA-F0-9]+|[0-9]+)[uU]\b/g, "$1");
     // A repeated literal can appear both with and without U. Track the suffix
     // by occurrence instead of assigning a type to all equal-valued operands.
@@ -65,5 +68,88 @@ export function unsignedReturn(source) {
         return true;
     }
     check(parseWordExpression(expression));
-    return { expression, functionName: match[1], parameters: [...parameters] };
+    return { expression, functionName, parameters: [...parameters] };
+}
+const literal = (n) => ({ type: "literal", text: n < 256n ? String(n) : "0x" + n.toString(16) });
+const binary = (op, left, right) => ({ type: "binary", op, left, right });
+const raw = (v) => v.width === 64 ? v.node : binary("&", v.node, literal(0xffffffffn));
+function extend(n, sign) {
+    const bit = literal(sign);
+    return binary("-", binary("^", n, bit), bit);
+}
+function widen(v) {
+    if (v.width === 64 || v.extended)
+        return v.node;
+    return v.signed ? extend(raw(v), 0x80000000n) : raw(v);
+}
+function cLiteral(text) {
+    const match = text.match(/^(0|[1-9]\d*|0[xX][a-fA-F\d]+)([uU]?(?:ll|LL)?|(?:ll|LL)[uU])$/);
+    if (!match)
+        return fail("Expected decimal or hexadecimal integers with optional U and LL suffixes");
+    const n = parseInteger(match[1]), suffix = match[2].toLowerCase();
+    const hex = /^0[xX]/.test(text), unsigned = suffix.includes("u");
+    if (n > 0xffffffffffffffffn || (!hex && !unsigned && n > 0x7fffffffffffffffn))
+        return fail("C literal out of range");
+    const width = suffix.includes("ll") || n > 0xffffffffn || (!hex && !unsigned && n > 0x7fffffffn) ? 64 : 32;
+    return { node: literal(n), width, signed: !unsigned && n < (1n << BigInt(width - 1)) };
+}
+function lower64(root, parameters) {
+    const words = new Map();
+    function visit(n) {
+        const previous = words.get(n);
+        if (previous)
+            return previous;
+        const value = lower(n);
+        words.set(n, value);
+        return value;
+    }
+    function lower(n) {
+        if (n.type === "literal")
+            return cLiteral(n.text);
+        if (n.type === "variable") {
+            if (!parameters.has(n.text))
+                fail(`Undeclared C parameter: ${n.text}`);
+            return { node: n, width: 64, signed: false };
+        }
+        if (n.type === "call")
+            return fail("C function calls are unsupported");
+        if (n.type === "unary") {
+            const v = visit(n.child);
+            if (/^u?int(32|64)_t$/.test(n.op)) {
+                const width = n.op.includes("64") ? 64 : 32;
+                return { node: width === 64 ? widen(v) : v.node, width, signed: !n.op.startsWith("u") };
+            }
+            if (n.op === "+")
+                return v;
+            if (n.op !== "~" && (n.op !== "-" || (v.signed && n.child.type !== "literal")))
+                return fail("Unsupported or potentially overflowing signed unary operation");
+            return { node: { ...n, child: v.node }, width: v.width, signed: v.signed };
+        }
+        const x = visit(n.left), y = visit(n.right);
+        if (n.op === "<<" || n.op === ">>") {
+            if (n.right.type !== "literal" || y.node.type !== "literal" || parseInteger(y.node.text) >= BigInt(x.width))
+                return fail("C shift count must be a literal smaller than the left operand width");
+            if (n.op === "<<") {
+                if (x.signed)
+                    return fail("Signed left shifts are unsupported");
+                return { node: binary("<<", x.node, y.node), width: x.width, signed: false };
+            }
+            const shifted = binary(">>", raw(x), y.node);
+            if (!x.signed)
+                return { node: shifted, width: x.width, signed: false, extended: true };
+            const sign = 1n << (BigInt(x.width - 1) - parseInteger(y.node.text));
+            const node = sign === 1n ? binary("-", literal(0n), shifted) : extend(shifted, sign);
+            return { node, width: x.width, signed: true, extended: true };
+        }
+        if (!["+", "-", "*", "&", "|", "^"].includes(n.op))
+            return fail("Unsupported C operator");
+        const width = x.width === 64 || y.width === 64 ? 64 : 32;
+        // Equal widths promote to unsigned if either operand is unsigned.
+        // A signed 64-bit word can represent the entire uint32_t range.
+        const signed = x.width === y.width ? x.signed && y.signed : (x.width === 64 ? x.signed : y.signed);
+        if (signed && ["+", "-", "*"].includes(n.op))
+            return fail("Signed arithmetic may overflow. Cast to unsigned before the operation");
+        return { node: binary(n.op, width === 64 ? widen(x) : x.node, width === 64 ? widen(y) : y.node), width, signed };
+    }
+    return show(widen(visit(root)));
 }
